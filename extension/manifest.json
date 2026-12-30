@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ContextBridge 语桥",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "手动提取当前 GPT 会话已加载的可见消息，保存为本地语桥迁移文件。",
   "permissions": ["activeTab", "scripting"],
   "optional_host_permissions": ["https://chatgpt.com/*", "https://chat.openai.com/*"],

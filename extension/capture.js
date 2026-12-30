@@ -1,7 +1,7 @@
 // Runs only on user request in the active tab's isolated context.
 // Keep self-contained: chrome.scripting serializes the function.
 export function captureVisibleConversation(options={}) {
-  const pending=new Map(),cache=new Map();let assetBytes=0;
+  const pending=new Map(),cache=new Map(),failedDownloads=new Set();let assetBytes=0;
   const MAX_ASSETS=12*1024*1024,MAX_FILE=6*1024*1024;
   function publicLink(href){
     try{
@@ -30,12 +30,13 @@ export function captureVisibleConversation(options={}) {
   async function enrich(data){
     if(data.error||!options.downloads)return data;
     for(const m of data.messages)for(const a of m.attachments){
-      const url=pending.get(a);pending.delete(a);if(!url||a.data)continue;
+      const url=pending.get(a);pending.delete(a);if(!url||a.data||failedDownloads.has(url))continue;
       if(cache.has('download:'+url)){Object.assign(a,cache.get('download:'+url));continue}
       if(assetBytes>=MAX_ASSETS)continue;
       let response,reader;
       try{
         response=await fetch(url,{credentials:'same-origin',redirect:'error',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(8000)});
+        if(response.status>=500&&response.status<=599){await response.body?.cancel();await new Promise(r=>setTimeout(r,600));response=await fetch(url,{credentials:'same-origin',redirect:'error',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(8000)})}
         const mime=(response.headers.get('content-type')||'application/octet-stream').split(';')[0].toLowerCase(),length=Number(response.headers.get('content-length')||0);
         if(!response.ok||!response.body||mime==='text/html'||length>MAX_FILE||length>MAX_ASSETS-assetBytes){await response.body?.cancel();continue}
         reader=response.body.getReader();const chunks=[];let size=0;
@@ -43,7 +44,7 @@ export function captureVisibleConversation(options={}) {
         if(!size)continue;
         const bytes=new Uint8Array(size);let off=0;for(const c of chunks){bytes.set(c,off);off+=c.length}let binary='';for(let i=0;i<size;i+=16384)binary+=String.fromCharCode(...bytes.subarray(i,i+16384));
         const value={data:btoa(binary),mime:/^[a-z0-9][a-z0-9!#$&^_.+-]{0,90}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,90}$/.test(mime)?mime:'application/octet-stream',availability:'original'};assetBytes+=size;cache.set('download:'+url,value);Object.assign(a,value);
-      }catch{try{await reader?.cancel()}catch{}}
+      }catch{try{await reader?.cancel()}catch{}}finally{if(!a.data){failedDownloads.add(url);const w='部分明确同源附件未能下载或超限；请在资产中心手动补全。';if(!data.warnings.includes(w))data.warnings.push(w)}}
     }
     return data;
   }

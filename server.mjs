@@ -1,4 +1,5 @@
 import http from 'node:http';
+import {listAssets,verifyAssets,repairAsset,planAssetExport,exportAssetPart,MAX_MANUAL} from './assets.mjs';
 import {auditCapture} from './extension/integrity.js';
 import {randomUUID} from 'node:crypto';
 import {mkdirSync,readFileSync} from 'node:fs';
@@ -21,11 +22,16 @@ const server=http.createServer(async(req,res)=>{
   try{
     if(req.headers.host!==new URL(origin).host||req.headers.origin&&req.headers.origin!==origin){json(res,{error:'拒绝外部来源'},403);return}
     const url=new URL(req.url,origin),p=url.pathname;
-    if(req.method==='GET'&&['/','/app.js','/style.css'].includes(p)){
+    if(req.method==='GET'&&['/','/app.js','/style.css','/asset-ui.js','/reading.js'].includes(p)){
       const file=p==='/'?'index.html':p.slice(1),type=p==='/'?'text/html':p.endsWith('.js')?'text/javascript':'text/css';
       res.writeHead(200,{'Content-Type':type+'; charset=utf-8'});res.end(readFileSync(join(root,'public',file),'utf8').replace('%%SESSION%%',session));return;
     }
     if(req.headers['x-contextbridge-token']!==session){json(res,{error:'本地会话校验失败'},403);return}
+    if(req.method==='GET'&&p==='/api/assets'){const q=Object.fromEntries(url.searchParams);json(res,listAssets(db,{...q,all:q.all==='1'}));return}
+    if(req.method==='POST'&&p==='/api/assets/verify'){const x=JSON.parse(await body(req,1024*1024));json(res,verifyAssets(db,x.refs));return}
+    if(req.method==='POST'&&p==='/api/assets/repair'){const q=Object.fromEntries(url.searchParams);json(res,repairAsset(db,{...q,block_index:Number(q.block_index)},await body(req,MAX_MANUAL),q.filename,q.mime));return}
+    if(req.method==='POST'&&p==='/api/assets/plan'){const x=JSON.parse(await body(req,2*1024*1024));json(res,planAssetExport(db,x.refs,x.limit));return}
+    if(req.method==='POST'&&p==='/api/assets/export'){const x=JSON.parse(await body(req,2*1024*1024));download(res,exportAssetPart(db,x.refs),'application/zip','ContextBridge-assets.zip');return}
     if(req.method==='GET'&&p==='/api/list'){
       const q=(url.searchParams.get('q')||'').trim().slice(0,500),account=url.searchParams.get('account')||'',showAll=url.searchParams.get('all')==='1';
       const project=url.searchParams.get('project')||'';const clauses=[],args=[];

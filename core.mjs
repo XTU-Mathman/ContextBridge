@@ -2,7 +2,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {inflateRawSync,deflateRawSync} from 'node:zlib';
 import {DatabaseSync} from 'node:sqlite';
 export const sha = x => createHash('sha256').update(x).digest('hex');
-const canonical=x=>Array.isArray(x)?x.map(canonical):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,canonical(x[k])])):x;
+export const canonical=x=>Array.isArray(x)?x.map(canonical):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,canonical(x[k])])):x;
 const MAX=128*1024*1024, ENTRY=64*1024*1024;
 const crcTable=Array.from({length:256},(_,i)=>{for(let j=0;j<8;j++)i=i&1?0xedb88320^(i>>>1):i>>>1;return i>>>0});
 export function crc32(b){let c=0xffffffff;for(const x of b)c=crcTable[(c^x)&255]^(c>>>8);return (c^0xffffffff)>>>0}
@@ -230,7 +230,7 @@ export function archive(rows,getAsset){
   for(const row of rows){const {messages,...c}=JSON.parse(row.data);conv.push({...c,account:row.account,package_key:row.id});for(const m of messages)msgs.push({...m,conversation_id:row.id})}
   const records={'records/conversations.jsonl':conv.map(x=>JSON.stringify(x)).join('\n'),'records/messages.jsonl':msgs.map(x=>JSON.stringify(x)).join('\n')};
   for(const b of msgs.flatMap(m=>m.blocks.filter(b=>b.type==='asset'))){const path='assets/'+b.sha256;if(!records[path]){const raw=getAsset?.(b.sha256),bytes=raw&&Buffer.from(raw);if(!bytes||sha(bytes)!==b.sha256)throw Error('本地资产缺失或损坏');records[path]=bytes}}
-  const manifest={format_version:'1.0',profile:'contextbridge-gpt-preview',package_id:randomUUID(),created_at:new Date().toISOString(),producer:'ContextBridge 0.6.0',capabilities:['chatgpt-visible-text','message-tree','web-visible-snapshot','assets','links'],counts:{conversations:conv.length,messages:msgs.length},completeness:'web snapshots may be incomplete; asset availability is per-message',redaction_profile:'visible user/assistant messages only',files:Object.entries(records).map(([path,s])=>({path,bytes:Buffer.byteLength(s),sha256:sha(s)}))};
+  const manifest={format_version:'1.0',profile:'contextbridge-gpt-preview',package_id:randomUUID(),created_at:new Date().toISOString(),producer:'ContextBridge 0.7.0',capabilities:['chatgpt-visible-text','message-tree','web-visible-snapshot','assets','links'],counts:{conversations:conv.length,messages:msgs.length},completeness:'web snapshots may be incomplete; asset availability is per-message',redaction_profile:'visible user/assistant messages only',files:Object.entries(records).map(([path,s])=>({path,bytes:Buffer.byteLength(s),sha256:sha(s)}))};
   return zip({'manifest.json':JSON.stringify(manifest,null,2),...records});
 }
 export function handoff(c,leaf,goal,budget){

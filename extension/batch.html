@@ -1,5 +1,5 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>语桥 · 批量迁移</title><link rel="stylesheet" href="batch.css"></head><body>
-<header><div class="logo">CB</div><div><h1>语桥 · 批量迁移</h1><small>ContextBridge 0.6.0</small></div></header>
+<header><div class="logo">CB</div><div><h1>语桥 · 批量迁移</h1><small>ContextBridge 0.7.0</small></div></header>
 <main><div class="intro"><h2>选择会话并开始扫描</h2><p>仅列出原 GPT 页面已加载的会话目录。请先在 GPT 展开目标项目并打开扩展的批量入口，以添加更多会话。扫描期间列表保存在本地；不访问密码、Cookie 或私有 API，不上传数据。</p></div>
 <section class="toolbar"><label>历史任务 <select id="jobs"></select></label><button id="refresh">刷新任务</button><button id="selectAll">全选</button><button id="clearSelection">取消全选</button><select id="projectFilter" aria-label="项目筛选"><option value="">全部项目</option><option value="__unknown">未识别项目</option></select><input id="filter" placeholder="搜索会话标题或项目" aria-label="搜索会话"><button id="selectFiltered">勾选筛选结果</button><button id="removeJob">删除本地任务</button></section>
 <section class="summary"><div><strong id="total">0</strong><span>发现</span></div><div><strong id="selected">0</strong><span>已选</span></div><div><strong id="done">0</strong><span>到达首尾</span></div><div><strong id="partial">0</strong><span>部分结果</span></div><div><strong id="failed">0</strong><span>失败</span></div></section>
