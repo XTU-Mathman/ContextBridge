@@ -16,7 +16,7 @@ function element(tag,attributes={},children=[]){
 }
 function run(roots,url='https://chatgpt.com/c/demo-123'){
   const main=element('main',{},roots);
-  return vm.runInNewContext('('+captureVisibleConversation.toString()+')()',{URL,location:{href:url},document:{title:'数学项目 - ChatGPT',querySelectorAll:()=>main.querySelectorAll('[data-message-author-role]')},Node:{TEXT_NODE:3,ELEMENT_NODE:1},getComputedStyle:()=>({display:'block',visibility:'visible'})});
+  return vm.runInNewContext('('+captureVisibleConversation.toString()+')()',{URL,location:{href:url},document:{title:'数学项目 - ChatGPT',querySelectorAll:s=>main.querySelectorAll(s.replaceAll('main ','')),querySelector:s=>main.querySelector(s)},Node:{TEXT_NODE:3,ELEMENT_NODE:1},getComputedStyle:()=>({display:'block',visibility:'visible'})});
 }
 test('synthetic DOM capture serializes visible content safely',()=>{
   const e=element,roots=[
@@ -26,4 +26,15 @@ test('synthetic DOM capture serializes visible content safely',()=>{
   ];
   const c=run(roots);assert.equal(c.messages.length,2);assert.equal(c.title,'数学项目');assert(c.messages[0].text.includes('**方程**$x^2=1$'));assert(!c.messages[0].text.includes('hidden-data'));assert(!c.messages[0].text.includes('复制'));assert(c.messages[1].text.includes('x = 1'));assert(c.messages[1].text.includes('| A | B |'));assert(!c.messages[1].text.includes('example.invalid'));assert.equal(normalizeCapture(c).missing,2);
 });
-test('restricts capture to saved GPT conversation URL; detects missing visible roots',()=>{assert.throws(()=>run([], 'https://example.invalid/c/test'),/ChatGPT/);assert.throws(()=>run([], 'https://chatgpt.com/'),/会话 ID/);assert.throws(()=>run([]),/可见消息/)});
+test('restricts capture to saved GPT conversation URL; detects missing visible roots',()=>{assert.match(run([], 'https://example.invalid/c/test').error,/ChatGPT/);assert.match(run([], 'https://chatgpt.com/').error,/会话 ID/);assert.match(run([]).error,/可见消息/)});
+test('new ChatGPT project layout using observed DOM attributes',()=>{
+  const e=element,conversation=e('div',{'data-chatgpt-conversation-selection-target':'demo-123'},[
+    e('div',{'data-virtualized-turns-below':'true'},[
+      e('div',{'data-turn-key':'turn-1'},[
+        e('div',{'data-transcript-key':'user-message-0'},[e('div',{'data-user-message-bubble':'true'},['用户问题'])]),
+        e('div',{'data-transcript-key':'assistant-message-0'},[e('div',{'data-chatgpt-assistant-response':'','data-chatgpt-search-message-ids':'msg-1 msg-1'},[e('div',{'data-markdown-copy':'contents'},[e('p',{},['助手回答'])]),e('div',{'data-markdown-copy':'exclude'},['界面控件'])])])
+      ])
+    ])
+  ]);
+  const c=run([conversation],'https://chatgpt.com/g/g-p-project-name/c/demo-123');assert(!c.error,c.error);assert.equal(c.messages.length,2);assert.equal(c.messages[0].id,'turn-1-user-user-message-0');assert.equal(c.messages[1].id,'assistant-msg-1');assert.equal(c.messages[1].text,'助手回答');assert(c.warnings.some(w=>w.includes('虚拟滚动')));assert.equal(normalizeCapture(c).messages.length,2);
+});

@@ -169,7 +169,7 @@ export function archive(rows){
   const conv=[],msgs=[];
   for(const row of rows){const {messages,...c}=JSON.parse(row.data);conv.push({...c,account:row.account,package_key:row.id});for(const m of messages)msgs.push({...m,conversation_id:row.id})}
   const records={'records/conversations.jsonl':conv.map(x=>JSON.stringify(x)).join('\n'),'records/messages.jsonl':msgs.map(x=>JSON.stringify(x)).join('\n')};
-  const manifest={format_version:'1.0',profile:'contextbridge-gpt-preview',package_id:randomUUID(),created_at:new Date().toISOString(),producer:'ContextBridge 0.2.0',capabilities:['chatgpt-visible-text','message-tree','web-visible-snapshot'],counts:{conversations:conv.length,messages:msgs.length},completeness:'visible text only; attachments unavailable; web snapshots may be incomplete',redaction_profile:'visible user/assistant messages only',files:Object.entries(records).map(([path,s])=>({path,bytes:Buffer.byteLength(s),sha256:sha(s)}))};
+  const manifest={format_version:'1.0',profile:'contextbridge-gpt-preview',package_id:randomUUID(),created_at:new Date().toISOString(),producer:'ContextBridge 0.2.1',capabilities:['chatgpt-visible-text','message-tree','web-visible-snapshot'],counts:{conversations:conv.length,messages:msgs.length},completeness:'visible text only; attachments unavailable; web snapshots may be incomplete',redaction_profile:'visible user/assistant messages only',files:Object.entries(records).map(([path,s])=>({path,bytes:Buffer.byteLength(s),sha256:sha(s)}))};
   return zip({'manifest.json':JSON.stringify(manifest,null,2),...records});
 }
 export function handoff(c,leaf,goal,budget){

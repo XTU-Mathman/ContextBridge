@@ -1,18 +1,33 @@
 // Runs only on user request in the active tab's isolated context.
 // Keep self-contained: chrome.scripting serializes the function.
 export function captureVisibleConversation() {
+  try {
   const u=new URL(location.href);
   if(u.protocol!=='https:'||!['chatgpt.com','chat.openai.com'].includes(u.hostname))throw Error('请在 ChatGPT 的会话页面使用语桥。');
   const match=u.pathname.match(/\/c\/([a-zA-Z0-9_-]+)\/?$/);
   if(!match)throw Error('当前页面没有已保存的会话 ID；请打开一个历史会话。');
-  const visible=e=>!e.closest('[hidden],[inert],[aria-hidden="true"]')&&getComputedStyle(e).display!=='none'&&getComputedStyle(e).visibility!=='hidden'&&e.getClientRects().length>0;
+  const visible=e=>{
+    if(e.closest('[hidden],[inert],[aria-hidden="true"],[data-app-shell-active-page="false"]'))return false;
+    const style=getComputedStyle(e);
+    if(style.display==='none'||style.visibility==='hidden')return false;
+    return e.getClientRects().length>0||(style.display==='contents'&&[...e.children].some(visible));
+  };
   const backtickLength=(s,min)=>{let length=min;for(const x of s.matchAll(/`+/g))length=Math.max(length,x[0].length+1);return length};
   const fence=s=>'`'.repeat(backtickLength(s,3));
   const norm=s=>s.replace(/\r\n?/g,'\n');
   const messages=[],seen=new Set(),warnings=new Set();
-  const roles=[...document.querySelectorAll('main [data-message-author-role]')];
-  const roots=roles.filter(e=>!e.parentElement?.closest('[data-message-author-role]')&&['user','assistant'].includes(e.dataset.messageAuthorRole)&&visible(e));
-  if(!roots.length)throw Error('没有找到可见消息。可能还未加载完成，或 GPT 页面结构已经变化。');
+  // New ChatGPT work/chat shell exposes message bubbles and assistant response
+  // containers, not the legacy data-message-author-role attribute.
+  const conversation=[...document.querySelectorAll('[data-chatgpt-conversation-selection-target]')].find(e=>e.getAttribute('data-chatgpt-conversation-selection-target')===match[1]&&!e.closest('[data-app-shell-active-page="false"]'));
+  const scope=conversation||document;
+  const roleOf=e=>e.getAttribute('data-message-author-role')||(e.hasAttribute('data-chatgpt-assistant-response')?'assistant':e.hasAttribute('data-user-message-bubble')?'user':'');
+  const selector='[data-message-author-role],[data-user-message-bubble="true"],[data-chatgpt-assistant-response]';
+  const roleNodes=[...scope.querySelectorAll(conversation?selector:'main '+selector.replaceAll(',',',main '))];
+  const roots=roleNodes.filter(e=>['user','assistant'].includes(roleOf(e))&&!e.parentElement?.closest(selector)&&visible(e));
+  if(!roots.length)throw Error('未找到可见消息（识别候选 '+roleNodes.length+' 个）。请打开已保存会话、等待消息加载后重试。');
+  const newLayout=roots.some(e=>e.hasAttribute('data-user-message-bubble')||e.hasAttribute('data-chatgpt-assistant-response'));
+  if(newLayout)warnings.add('已识别新版 GPT 消息布局。');
+  if(scope.querySelector('[data-virtualized-turns-below],[data-virtualized-turns-above]'))warnings.add('检测到虚拟滚动：当前快照可能仅含屏幕附近的部分轮次；不代表完整会话。');
   function serialize(root){
     const attachments=[];
     const attach=(kind,name)=>{const item={kind,name:String(name||'未命名内容').slice(0,250)};if(!attachments.some(x=>x.kind===item.kind&&x.name===item.name))attachments.push(item)};
@@ -20,7 +35,7 @@ export function captureVisibleConversation() {
       if(n.nodeType===Node.TEXT_NODE)return n.nodeValue||'';
       if(n.nodeType!==Node.ELEMENT_NODE)return '';
       const e=n,tag=e.tagName.toLowerCase();
-      if(['script','style','noscript','template','svg','input','select','textarea','iframe'].includes(tag)||e.hasAttribute('hidden')||e.hasAttribute('inert'))return '';
+      if(['script','style','noscript','template','svg','input','select','textarea','iframe'].includes(tag)||e.hasAttribute('hidden')||e.hasAttribute('inert')||e.getAttribute('data-markdown-copy')==='exclude')return '';
       // KaTeX often puts accessible TeX in an aria-hidden presentation subtree.
       if(e.matches('.katex-display,.katex,math')){const a=e.querySelector('annotation[encoding="application/x-tex"]');if(a){const t=a.textContent||'';return e.matches('.katex-display')?'\n\n$$\n'+t+'\n$$\n\n':'$'+t+'$'}if(e.matches('math'))warnings.add('部分数学公式未取得原始 TeX，可能仅保留可见文本。')}
       if(e.getAttribute('aria-hidden')==='true'||getComputedStyle(e).display==='none'||getComputedStyle(e).visibility==='hidden')return '';
@@ -49,8 +64,12 @@ export function captureVisibleConversation() {
     return {text,attachments};
   }
   for(const root of roots){
-    const role=root.dataset.messageAuthorRole;
-    const rawId=root.getAttribute('data-message-id')||root.querySelector('[data-message-id]')?.getAttribute('data-message-id')||'';
+    const role=roleOf(root);
+    const turn=root.closest('[data-turn-key]')?.getAttribute('data-turn-key');
+    const transcript=root.closest('[data-transcript-key]')?.getAttribute('data-transcript-key');
+    const domId=root.getAttribute('data-message-id')||root.querySelector('[data-message-id]')?.getAttribute('data-message-id');
+    const sourceId=root.getAttribute('data-chatgpt-search-message-ids')?.split(/\s+/).filter(Boolean)[0]||root.querySelector('[data-dil-source-message-id]')?.getAttribute('data-dil-source-message-id');
+    const rawId=domId||(sourceId?role+'-'+sourceId:'')||(turn?turn+'-'+role+(transcript?'-'+transcript:''):'');
     const id=rawId&&/^[a-zA-Z0-9_-]{1,160}$/.test(rawId)?rawId:'visible-'+(messages.length+1);
     if(seen.has(id)){warnings.add('检测到重复 DOM 消息，已跳过重复节点。');continue}
     const {text,attachments}=serialize(root);
@@ -63,4 +82,7 @@ export function captureVisibleConversation() {
   if(messages.some(m=>m.id.startsWith('visible-')))warnings.add('部分消息没有稳定网页 ID，使用本次顺序编号。');
   const title=(document.title||'ChatGPT 会话').replace(/\s*[-–|]\s*ChatGPT\s*$/i,'').trim().slice(0,500)||'ChatGPT 会话';
   return {format:'contextbridge.capture/1',source:'chatgpt-web',conversation_id:match[1],title,captured_at:new Date().toISOString(),messages,warnings:[...warnings]};
+  } catch(e) {
+    return {error:String(e?.message||'读取失败').slice(0,500)};
+  }
 }

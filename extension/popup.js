@@ -10,6 +10,7 @@ $('capture').onclick=async()=>{
     if(u.protocol!=='https:'||!['chatgpt.com','chat.openai.com'].includes(u.hostname))throw Error('请先打开 ChatGPT 历史会话。');
     const [injection]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:captureVisibleConversation});
     const data=injection?.result;
+    if(data?.error)throw Error(data.error);
     if(!data||!Array.isArray(data.messages)||!data.messages.length)throw Error('没有获取到有效会话。请刷新页面后重试。');
     if(new Blob([JSON.stringify(data)]).size>32*1024*1024)throw Error('当前可见会话超过 32 MB，暂不支持导出。');
     result=data;$('title').textContent=data.title;$('messages').textContent=data.messages.length;$('attachments').textContent=data.messages.reduce((a,m)=>a+m.attachments.length,0);

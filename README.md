@@ -1,6 +1,13 @@
-# ContextBridge 语桥 · V0.2.0 Preview
+# ContextBridge 语桥 · V0.2.1 Preview
 
 当前版本仅支持 **ChatGPT → ChatGPT**。无需第三方 SDK、API Key、登录或联网。
+
+## 0.2.1 修复
+
+- 新旧 GPT 页面布局双适配：识别新版用户气泡与助手回答容器，以及原版角色属性。
+- 识别项目会话路径，区分虚拟滚动引起的部分历史快照。
+- 注入异常在扩展界面显示具体诊断，避免只显示通用错误。
+- 安装修复版前可在扩展管理页停用旧版，避免同名图标混淆。
 
 ## 新增：无需官方导出的一键采集
 
@@ -48,4 +55,4 @@
 
 `npm test` / `node --test tests/*.test.mjs`。测试只使用合成数据。
 
-当前交付环境：13 项测试通过（合成 DOM 提取、格式、去重、备份恢复等），HTTP 端到端测试因沙箱阻止 loopback TCP 跳过，无界面 Chromium 真实 DOM fixture 因环境限制跳过。可在用户机器执行 npm test 与 npm run test:browser。未安装扩展验证真实 GPT 网页，也未进行浏览器实机 UI 验收。
+当前交付环境：14 项测试通过（合成 DOM 提取、格式、去重、备份恢复等），HTTP 端到端测试因沙箱阻止 loopback TCP 跳过，无界面 Chromium 真实 DOM fixture 因环境限制跳过。可在用户机器执行 npm test 与 npm run test:browser。已依据真实 GPT 项目网页的 DOM 属性修复识别逻辑；尚未加载修复版完成真实网页采集验收，也未进行浏览器实机 UI 验收。
