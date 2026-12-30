@@ -38,3 +38,30 @@ test('new ChatGPT project layout using observed DOM attributes',()=>{
   ]);
   const c=run([conversation],'https://chatgpt.com/g/g-p-project-name/c/demo-123');assert(!c.error,c.error);assert.equal(c.messages.length,2);assert.equal(c.messages[0].id,'turn-1-user-user-message-0');assert.equal(c.messages[1].id,'assistant-msg-1');assert.equal(c.messages[1].text,'助手回答');assert(c.warnings.some(w=>w.includes('虚拟滚动')));assert.equal(normalizeCapture(c).messages.length,2);
 });
+function virtualPage({overlap=true,cancelAt=0,unstable=false}={}){
+  const e=element,conversation=e('div',{'data-chatgpt-conversation-selection-target':'long-123'}),host=e('div',{'data-app-action-timeline-scroll':''},[conversation]),main=e('main',{},[host]);
+  host.style={scrollBehavior:'smooth'};host.clientHeight=1000;host.scrollHeight=4000;host.isConnected=true;
+  let top=1300;
+  function update(){
+    const i=Math.min(4,Math.floor(top/650)),indices=overlap?[i,i+1]:[i];
+    const turns=indices.map(n=>e('div',{'data-turn-key':unstable?'':'turn-'+n},[
+      e('div',{'data-transcript-key':'user-message-0'},[e('div',{'data-user-message-bubble':'true'},['问题 '+n])]),
+      e('div',{'data-transcript-key':'assistant-message-0'},[e('div',{'data-chatgpt-assistant-response':'','data-chatgpt-search-message-ids':unstable?'':'msg-'+n},['回答 '+n])])
+    ]));
+    conversation.children=conversation.childNodes=turns;for(const t of turns)t.parentElement=conversation;
+  }
+  Object.defineProperty(host,'scrollTop',{get:()=>top,set:v=>{top=Math.max(0,Math.min(3000,v));update()}});
+  update();
+  const context={URL,TextEncoder,location:{href:'https://chatgpt.com/g/g-p-project/c/long-123'},document:{title:'长会话 - ChatGPT',querySelectorAll:s=>main.querySelectorAll(s.replaceAll('main ','')),querySelector:s=>s==='main'?main:main.querySelector(s)},Node:{TEXT_NODE:3,ELEMENT_NODE:1},getComputedStyle:()=>({display:'block',visibility:'visible'}),setTimeout:f=>{f();return 1},chrome:{runtime:{sendMessage:async m=>({ok:true,cancel:cancelAt>0&&m.steps>=cancelAt})}}};
+  const result=vm.runInNewContext('('+captureVisibleConversation.toString()+')({scan:true,id:"test"})',context);
+  return {result,host};
+}
+test('automatic viewport scan merges virtualized turns, preserves order, restores position',async()=>{
+  const {result,host}=virtualPage();const data=await result;assert(!data.error,data.error);
+  assert.equal(data.scan.status,'reached_end');assert(data.scan.reached_top&&data.scan.reached_bottom);assert.equal(data.scan.gaps,0);assert.equal(data.messages.length,12);
+  assert.equal(data.messages[0].text,'问题 0');assert.equal(data.messages.at(-1).text,'回答 5');assert.equal(new Set(data.messages.map(m=>m.id)).size,12);assert.equal(host.scrollTop,1300);assert.equal(host.style.scrollBehavior,'smooth');
+  const c=normalizeCapture(data);assert.equal(c.scan_status,'reached_end');assert.equal(c.messages.length,12);
+});
+test('non-overlapping windows are explicitly partial',async()=>{const {result,host}=virtualPage({overlap:false});const data=await result;assert.equal(data.scan.status,'partial');assert(data.scan.gaps>0);assert.equal(host.scrollTop,1300)});
+test('cancellation preserves partial data and restores scroll',async()=>{const {result,host}=virtualPage({cancelAt:2});const data=await result;assert.equal(data.scan.status,'partial');assert(data.warnings.some(w=>w.includes('用户取消')));assert(data.messages.length>0&&data.messages.length<12);assert.equal(host.scrollTop,1300)});
+test('unstable message identities do not silently merge unrelated turns',async()=>{const {result,host}=virtualPage({unstable:true});const data=await result;assert.equal(data.scan.status,'single_snapshot');assert(data.warnings.some(w=>w.includes('稳定消息 ID')));assert.equal(host.scrollTop,1300)});

@@ -106,10 +106,15 @@ export function normalizeCapture(raw){
     messages.push({id:m.id,parent_id:parent,role:m.role,created_at:null,blocks});seen.add(m.id);parent=m.id;
   }
   // Keep web snapshots separate from authoritative official export trees.
-  const warnings=[...new Set(['网页采集仅代表当前已加载分支，完整性未知。',...raw.warnings])];
+  let scan_status=null;
+  if(raw.scan!==undefined){
+    const s=raw.scan;if(!s||!['reached_end','partial','single_snapshot'].includes(s.status)||!Number.isInteger(s.steps)||s.steps<0||s.steps>1000||typeof s.reached_top!=='boolean'||typeof s.reached_bottom!=='boolean'||!Number.isInteger(s.gaps)||s.gaps<0||s.status==='reached_end'&&(!s.reached_top||!s.reached_bottom||s.gaps!==0))throw Error('扫描诊断无效');
+    scan_status=s.status;
+  }
+  const warnings=[...new Set([scan_status==='reached_end'?'网页滚动扫描达到首尾；原始会话完整性仍不可验证。':'网页采集仅代表当前已加载分支，完整性未知。',...raw.warnings])];
   // The capture timestamp is informational; excluding it from the normalized
   // record allows an otherwise identical capture to deduplicate.
-  return validate({source_id:'web:'+raw.conversation_id,title:raw.title||'ChatGPT 网页会话',created_at:null,updated_at:null,active_leaf:parent,messages,missing,warnings,source_kind:'chatgpt-web-visible',completeness:'unknown'});
+  return validate({source_id:'web:'+raw.conversation_id,title:raw.title||'ChatGPT 网页会话',created_at:null,updated_at:null,active_leaf:parent,messages,missing,warnings,source_kind:'chatgpt-web-visible',completeness:'unknown',...(scan_status?{scan_status}:{})});
 }
 export function parseInput(buf,name){
   if(buf.length>MAX)throw Error('文件超过 128 MB');
@@ -169,7 +174,7 @@ export function archive(rows){
   const conv=[],msgs=[];
   for(const row of rows){const {messages,...c}=JSON.parse(row.data);conv.push({...c,account:row.account,package_key:row.id});for(const m of messages)msgs.push({...m,conversation_id:row.id})}
   const records={'records/conversations.jsonl':conv.map(x=>JSON.stringify(x)).join('\n'),'records/messages.jsonl':msgs.map(x=>JSON.stringify(x)).join('\n')};
-  const manifest={format_version:'1.0',profile:'contextbridge-gpt-preview',package_id:randomUUID(),created_at:new Date().toISOString(),producer:'ContextBridge 0.2.1',capabilities:['chatgpt-visible-text','message-tree','web-visible-snapshot'],counts:{conversations:conv.length,messages:msgs.length},completeness:'visible text only; attachments unavailable; web snapshots may be incomplete',redaction_profile:'visible user/assistant messages only',files:Object.entries(records).map(([path,s])=>({path,bytes:Buffer.byteLength(s),sha256:sha(s)}))};
+  const manifest={format_version:'1.0',profile:'contextbridge-gpt-preview',package_id:randomUUID(),created_at:new Date().toISOString(),producer:'ContextBridge 0.3.0',capabilities:['chatgpt-visible-text','message-tree','web-visible-snapshot'],counts:{conversations:conv.length,messages:msgs.length},completeness:'visible text only; attachments unavailable; web snapshots may be incomplete',redaction_profile:'visible user/assistant messages only',files:Object.entries(records).map(([path,s])=>({path,bytes:Buffer.byteLength(s),sha256:sha(s)}))};
   return zip({'manifest.json':JSON.stringify(manifest,null,2),...records});
 }
 export function handoff(c,leaf,goal,budget){
