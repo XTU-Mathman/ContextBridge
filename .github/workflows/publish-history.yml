@@ -1,0 +1,50 @@
+name: Publish ContextBridge history
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-history.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'XTU-Mathman/ContextBridge'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and restore version history
+        shell: bash
+        run: |
+          set -euo pipefail
+          git bundle verify ContextBridge-history.bundle
+          git fetch "$PWD/ContextBridge-history.bundle" refs/heads/main:refs/heads/source-history 'refs/tags/*:refs/tags/*'
+          test "$(git rev-parse source-history)" = b9e386878cbd9fcb7a8943a8a12eb760a6e7ef71
+          git push origin refs/heads/source-history:refs/heads/source-history
+      - name: Publish ZIP releases in chronological version order
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for v in 0.1.0 0.2.0 0.2.1 0.3.0 0.4.0 0.5.0 0.6.0; do
+            tag="v$v"
+            file="ContextBridge-V$v.zip"
+            test -s "$file"
+            git push origin "refs/tags/$tag:refs/tags/$tag"
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "Release $tag already exists; verify it manually."
+              continue
+            fi
+            case "$v" in
+              0.1.0) note='本地归档、官方历史导入、搜索与 Markdown 交接。';;
+              0.2.0) note='新增 GPT 网页浏览器扩展，读取当前可见会话。';;
+              0.2.1) note='修复新版 GPT 页面及项目会话识别。';;
+              0.3.0) note='长会话自动滚动扫描、去重及缺失诊断。';;
+              0.4.0) note='附件、图片预览、网页链接和资产归档。';;
+              0.5.0) note='批量扫描、会话级检查点、重试和批量迁移包。';;
+              0.6.0) note='目录滚动发现、项目筛选、完整性审计及扫描稳定性增强。34 项代码测试通过；真实浏览器验收待完成。';;
+            esac
+            latest=false
+            if [ "$v" = 0.6.0 ]; then latest=true; fi
+            gh release create "$tag" "$file" --repo "$GITHUB_REPOSITORY" --verify-tag --title "ContextBridge $tag" --notes "$note 开发者预览版；解压后参阅 README.md。" --latest="$latest"
+          done
