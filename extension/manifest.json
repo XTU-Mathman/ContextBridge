@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "ContextBridge 语桥",
+  "version": "0.2.0",
+  "description": "手动提取当前 GPT 会话已加载的可见消息，保存为本地语桥迁移文件。",
+  "permissions": ["activeTab", "scripting"],
+  "action": {
+    "default_title": "语桥 · 保存当前 GPT 会话",
+    "default_popup": "popup.html"
+  }
+}
