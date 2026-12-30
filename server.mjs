@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {mkdirSync,readFileSync} from 'node:fs';
 import {join,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {openVault,parseInput,commit,archive,handoff,leaves} from './core.mjs';
+import {openVault,parseInput,commit,archive,handoff,leaves,branch,zip,sha} from './core.mjs';
 const root=dirname(fileURLToPath(import.meta.url));
 const directory=process.env.CB_DATA||join(process.env.LOCALAPPDATA||root,'ContextBridge');
 mkdirSync(directory,{recursive:true});
@@ -13,9 +13,10 @@ function body(req,max){return new Promise((resolve,reject)=>{let n=0;const chunk
 function json(res,data,status=200){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(data))}
 function download(res,data,mime,name){res.writeHead(200,{'Content-Type':mime,'Content-Disposition':'attachment; filename="'+name+'"'});res.end(data)}
 const rowById=id=>{const row=db.prepare('SELECT * FROM conversations WHERE id=?').get(id);if(!row)throw Error('会话不存在');return row};
+const getAsset=hash=>db.prepare('SELECT data FROM assets WHERE sha256=?').get(hash)?.data;
 const allRows=()=>db.prepare('SELECT * FROM conversations ORDER BY rowid ASC').all();
 const server=http.createServer(async(req,res)=>{
-  res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+  res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data: blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
   try{
     if(req.headers.host!==new URL(origin).host||req.headers.origin&&req.headers.origin!==origin){json(res,{error:'拒绝外部来源'},403);return}
     const url=new URL(req.url,origin),p=url.pathname;
@@ -37,15 +38,37 @@ const server=http.createServer(async(req,res)=>{
       json(res,{items,count,accounts:db.prepare('SELECT DISTINCT account FROM conversations ORDER BY account').all().map(x=>x.account),total:db.prepare('SELECT count(*) n FROM conversations').get().n});return;
     }
     if(req.method==='GET'&&p==='/api/conversation'){const row=rowById(url.searchParams.get('id'));const c=JSON.parse(row.data);json(res,{...c,id:row.id,account:row.account,leaves:leaves(c)});return}
+    if(req.method==='GET'&&p==='/api/asset'){
+      const c=JSON.parse(rowById(url.searchParams.get('id')).data),hash=url.searchParams.get('hash');
+      const ref=c.messages.flatMap(m=>m.blocks).find(b=>b.type==='asset'&&b.sha256===hash);
+      if(!ref)throw Error('该会话没有此资产');const data=getAsset(hash);if(!data||sha(Buffer.from(data))!==hash)throw Error('资产缺失或损坏');
+      download(res,Buffer.from(data),'application/octet-stream','asset.bin');return;
+    }
     if(req.method==='GET'&&p==='/api/batches'){json(res,db.prepare('SELECT * FROM batches ORDER BY date DESC LIMIT 100').all().map(x=>({...x,report:JSON.parse(x.report)})));return}
     if(req.method==='POST'&&p==='/api/inspect'){
       const bytes=await body(req,128*1024*1024),parsed=parseInput(bytes,url.searchParams.get('name')||'conversations.json'),id=randomUUID();staged.clear();staged.set(id,{parsed,expires:Date.now()+15*60*1000});
-      json(res,{id,format:parsed.format,skipped:parsed.skipped,warnings:parsed.warnings,items:parsed.records.map((c,i)=>({index:i,title:c.title,messages:c.messages.filter(m=>m.blocks.length).length,missing:c.missing,account:c.account}))});return;
+      json(res,{id,format:parsed.format,skipped:parsed.skipped,warnings:parsed.warnings,items:parsed.records.map((c,i)=>({index:i,title:c.title,messages:c.messages.filter(m=>m.blocks.length).length,missing:c.missing,assets:c.messages.flatMap(m=>m.blocks).filter(b=>b.type==='asset').length,links:c.messages.flatMap(m=>m.blocks).filter(b=>b.type==='link').length,account:c.account}))});return;
     }
     if(req.method==='POST'&&p==='/api/commit'){const x=JSON.parse(await body(req,2*1024*1024));const stage=staged.get(x.id);if(!stage||stage.expires<Date.now())throw Error('预览已过期，请重新导入');const report=commit(db,stage.parsed,x.account,x.indices);staged.delete(x.id);json(res,report);return}
     if(req.method==='POST'&&p==='/api/cancel'){staged.clear();json(res,{ok:true});return}
     if(req.method==='POST'&&p==='/api/handoff'){const x=JSON.parse(await body(req,1024*1024)),c=JSON.parse(rowById(x.id).data);if(!c.messages.some(m=>m.id===x.leaf))throw Error('无效分支');json(res,{text:handoff(c,x.leaf,String(x.goal||'').slice(0,4000),x.budget)});return}
-    if(req.method==='POST'&&p==='/api/archive'){const x=JSON.parse(await body(req,1024*1024)),rows=x.id?[rowById(x.id)]:allRows();if(!rows.length)throw Error('没有可导出的会话');download(res,archive(rows),'application/zip','ContextBridge.cbf');return}
+    if(req.method==='POST'&&p==='/api/archive'){const x=JSON.parse(await body(req,1024*1024)),rows=x.id?[rowById(x.id)]:allRows();if(!rows.length)throw Error('没有可导出的会话');download(res,archive(rows,getAsset),'application/zip','ContextBridge.cbf');return}
+    if(req.method==='POST'&&p==='/api/handoff-bundle'){
+      const x=JSON.parse(await body(req,1024*1024)),c=JSON.parse(rowById(x.id).data);if(!c.messages.some(m=>m.id===x.leaf))throw Error('无效分支');
+      const records={'START_HERE.md':handoff(c,x.leaf,String(x.goal||'').slice(0,4000),x.budget)},manifest=[];
+      for(const m of branch(c,x.leaf))for(const b of m.blocks){
+        if(b.type!=='asset'&&b.type!=='unavailable'&&b.type!=='link')continue;
+        const entry={message_id:m.id,...b};
+        if(b.type==='asset'){
+          const raw=getAsset(b.sha256),bytes=raw&&Buffer.from(raw);if(!bytes||sha(bytes)!==b.sha256)throw Error('资产缺失或损坏');
+          const safe=(b.availability==='preview'?'preview.png':b.name).replace(/[\\/:*?"<>|\x00-\x1f]/g,'_').replace(/^\.+|[. ]+$/g,'').slice(0,100)||'file.bin';
+          entry.path='assets/'+b.sha256+'/'+safe;records[entry.path]=bytes;
+        }
+        manifest.push(entry);
+      }
+      records['asset-index.json']=JSON.stringify(manifest,null,2);
+      download(res,zip(records),'application/zip','GPT-Handoff.zip');return;
+    }
     json(res,{error:'请求不存在'},404);
   }catch(e){if(!res.headersSent)json(res,{error:e.message||'操作失败'},400);else res.end()}
 });

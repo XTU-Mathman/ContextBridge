@@ -14,10 +14,17 @@ function element(tag,attributes={},children=[]){
   e.querySelectorAll=s=>e.children.flatMap(c=>[...(c.matches(s)?[c]:[]),...c.querySelectorAll(s)]);
   e.querySelector=s=>e.querySelectorAll(s)[0]||null;e.getClientRects=()=>e.hasAttribute('hidden')?[]:[{}];return e;
 }
-function run(roots,url='https://chatgpt.com/c/demo-123'){
+function run(roots,url='https://chatgpt.com/c/demo-123',options={}){
   const main=element('main',{},roots);
-  return vm.runInNewContext('('+captureVisibleConversation.toString()+')()',{URL,location:{href:url},document:{title:'数学项目 - ChatGPT',querySelectorAll:s=>main.querySelectorAll(s.replaceAll('main ','')),querySelector:s=>main.querySelector(s)},Node:{TEXT_NODE:3,ELEMENT_NODE:1},getComputedStyle:()=>({display:'block',visibility:'visible'})});
+  return vm.runInNewContext('('+captureVisibleConversation.toString()+')(options)',{options,URL,location:{href:url},document:{title:'数学项目 - ChatGPT',querySelectorAll:s=>main.querySelectorAll(s.replaceAll('main ','')),querySelector:s=>main.querySelector(s),createElement:()=>({getContext:()=>({drawImage(){}}),toDataURL:()=>'data:image/png;base64,QUJD'})},Node:{TEXT_NODE:3,ELEMENT_NODE:1},getComputedStyle:()=>({display:'block',visibility:'visible'})});
 }
+test('asset-enabled DOM extraction retains safe links and distinguishes preview images',()=>{
+  const image=element('img',{alt:'图示'});Object.assign(image,{complete:true,naturalWidth:100,naturalHeight:100,currentSrc:'https://chatgpt.com/fixture'});
+  const root=element('div',{'data-message-author-role':'assistant','data-message-id':'a1'},[image,element('a',{href:'https://example.org/program?token=SECRET#section'},['项目']),element('a',{href:'https://chatgpt.com/backend-api/file?token=secret'},['私有链接']),element('a',{href:'javascript:alert(1)'},['脚本'])]);
+  const c=run([root],'https://chatgpt.com/c/demo-123',{assets:true,links:true});
+  assert.equal(c.messages[0].attachments[0].availability,'preview');assert.equal(c.messages[0].attachments[0].data,'QUJD');
+  assert.equal(c.messages[0].links.length,1);assert.equal(c.messages[0].links[0].url,'https://example.org/program');assert(!JSON.stringify(c).includes('SECRET'));
+});
 test('synthetic DOM capture serializes visible content safely',()=>{
   const e=element,roots=[
     e('div',{'data-message-author-role':'user','data-message-id':'u1'},[e('p',{},['求解 ',e('strong',{},['方程']),e('span',{class:'katex'},[e('annotation',{encoding:'application/x-tex'},['x^2=1'])])]),e('div',{hidden:''},['hidden-data']),e('button',{},['复制'])]),

@@ -51,6 +51,24 @@ export function zip(files){
 const date=x=>typeof x==='number'&&Number.isFinite(x)&&Math.abs(x)<8e12?new Date(x*1000).toISOString():null;
 const str=(x,f='')=>typeof x==='string'?x:f;
 const roles=new Set(['user','assistant','system','tool','unknown']);
+const hashPattern=/^[a-f0-9]{64}$/;
+const validMime=x=>typeof x==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9!#$&^_.+-]{0,90}\/[a-zA-Z0-9][a-zA-Z0-9!#$&^_.+-]{0,90}$/.test(x);
+function validLink(x){try{const u=new URL(x);return typeof x==='string'&&x.length<=2000&&['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&!u.search&&!u.hash}catch{return false}}
+const validAsset=b=>b.type==='asset'&&typeof b.name==='string'&&b.name.length<=250&&typeof b.kind==='string'&&b.kind.length<=100&&hashPattern.test(b.sha256)&&validMime(b.mime)&&['original','preview','manual'].includes(b.availability);
+const assetRefs=c=>c.messages.flatMap(m=>m.blocks.filter(b=>b.type==='asset'));
+function verifiedFiles(files,mf,required){
+  if(!Array.isArray(mf.files)||mf.files.length!==files.size-1)throw Error('包清单与实际文件不一致');
+  const paths=new Set(),blobs=new Map();
+  for(const f of mf.files){
+    if(!f||typeof f.path!=='string'||paths.has(f.path)||f.path==='manifest.json')throw Error('包清单重复或无效');
+    const b=files.get(f.path),isAsset=/^assets\/[a-f0-9]{64}$/.test(f.path);
+    if(!required.has(f.path)&&!isAsset||!b||b.length!==f.bytes||sha(b)!==f.sha256)throw Error('包文件校验失败');
+    if(isAsset){const hash=f.path.slice(7);if(hash!==f.sha256||!b.length)throw Error('资产哈希不一致');blobs.set(hash,b)}
+    paths.add(f.path);
+  }
+  if([...required].some(p=>!paths.has(p)))throw Error('包缺少必要文件');
+  return blobs;
+}
 export function normalize(raw){
   if(!raw||typeof raw!=='object'||!raw.mapping||typeof raw.mapping!=='object'||Array.isArray(raw.mapping))throw Error('不是 ChatGPT 消息树');
   const id=str(raw.id||raw.conversation_id);if(!id)throw Error('会话缺少 ID');
@@ -80,7 +98,7 @@ export function validate(c){
   for(const m of c.messages){
     if(!m||typeof m.id!=='string'||!m.id||map.has(m.id)||!roles.has(m.role)||!(m.parent_id===null||typeof m.parent_id==='string')||!Array.isArray(m.blocks))throw Error('消息结构无效或重复');
     if(m.created_at!==null&&(typeof m.created_at!=='string'||!Number.isFinite(Date.parse(m.created_at))))throw Error('无效消息时间');
-    if(m.blocks.some(b=>!b||!(b.type==='text'&&typeof b.text==='string'||b.type==='unavailable'&&typeof b.kind==='string'&&(!('name'in b)||typeof b.name==='string'))))throw Error('无效内容块');
+    if(m.blocks.some(b=>!b||!(b.type==='text'&&typeof b.text==='string'||b.type==='unavailable'&&typeof b.kind==='string'&&(!('name'in b)||typeof b.name==='string')||validAsset(b)||b.type==='link'&&typeof b.label==='string'&&b.label.length<=250&&validLink(b.url))))throw Error('无效内容块');
     map.set(m.id,m);
   }
   for(const m of c.messages)if(m.parent_id!==null&&!map.has(m.parent_id))throw Error('消息父节点缺失');
@@ -94,14 +112,22 @@ export function branch(c,leaf=c.active_leaf){
   while(n){list.push(n);n=map.get(n.parent_id)}return list.reverse().filter(m=>m.blocks.length);
 }
 export function leaves(c){const parents=new Set(c.messages.map(m=>m.parent_id));return c.messages.filter(m=>!parents.has(m.id)).map(m=>m.id)}
-export function normalizeCapture(raw){
+export function normalizeCapture(raw,blobs=new Map()){
   if(!raw||raw.format!=='contextbridge.capture/1'||raw.source!=='chatgpt-web'||typeof raw.conversation_id!=='string'||!/^[-a-zA-Z0-9_]{1,160}$/.test(raw.conversation_id)||typeof raw.title!=='string'||raw.title.length>500||!Array.isArray(raw.messages)||!raw.messages.length||raw.messages.length>20000||typeof raw.captured_at!=='string'||!Number.isFinite(Date.parse(raw.captured_at)))throw Error('网页采集文件结构无效');
   if(!Array.isArray(raw.warnings)||raw.warnings.length>100||raw.warnings.some(w=>typeof w!=='string'||w.length>2000))throw Error('网页采集诊断无效');
   const messages=[],seen=new Set();let parent=null,missing=0;
   for(const m of raw.messages){
     if(!m||typeof m.id!=='string'||!/^[-a-zA-Z0-9_]{1,160}$/.test(m.id)||seen.has(m.id)||!['user','assistant'].includes(m.role)||typeof m.text!=='string'||!Array.isArray(m.attachments)||m.attachments.length>500)throw Error('网页消息无效、角色不受支持或 ID 重复');
     const blocks=[];if(m.text.trim())blocks.push({type:'text',text:m.text});
-    for(const a of m.attachments){if(!a||typeof a.kind!=='string'||a.kind.length>100||typeof a.name!=='string'||a.name.length>250)throw Error('附件占位无效');blocks.push({type:'unavailable',kind:a.kind,name:a.name});missing++}
+    for(const a of m.attachments){
+      if(!a||typeof a.kind!=='string'||a.kind.length>100||typeof a.name!=='string'||a.name.length>250)throw Error('附件占位无效');
+      if(a.sha256!==undefined){
+        const b={type:'asset',kind:a.kind,name:a.name,sha256:a.sha256,mime:a.mime,availability:a.availability};
+        if(!validAsset(b)||!blobs.has(a.sha256))throw Error('已保存资产缺少有效文件或元数据');
+        blocks.push(b);
+      }else{blocks.push({type:'unavailable',kind:a.kind,name:a.name});missing++}
+    }
+    if(m.links!==undefined){if(!Array.isArray(m.links)||m.links.length>500)throw Error('网页链接无效');for(const l of m.links){if(!l||typeof l.label!=='string'||l.label.length>250||!validLink(l.url))throw Error('网页链接无效');blocks.push({type:'link',label:l.label,url:l.url})}}
     if(!blocks.length)throw Error('网页消息没有实际内容');
     messages.push({id:m.id,parent_id:parent,role:m.role,created_at:null,blocks});seen.add(m.id);parent=m.id;
   }
@@ -120,16 +146,22 @@ export function parseInput(buf,name){
   if(buf.length>MAX)throw Error('文件超过 128 MB');
   const files=buf[0]===80&&buf[1]===75?unzip(buf):new Map([[name,buf]]);
   const records=[],warnings=[];let skipped=0;
+  if(files.has('manifest.json')&&files.has('conversation.json')){
+    const mf=JSON.parse(files.get('manifest.json'));if(mf.profile!=='contextbridge.capture-assets/1'||mf.format_version!=='1.0')throw Error('不支持的资产包版本');
+    const blobs=verifiedFiles(files,mf,new Set(['conversation.json','conversation.md'])),c=normalizeCapture(JSON.parse(files.get('conversation.json')),blobs);
+    const used=new Set(assetRefs(c).map(b=>b.sha256));if([...blobs.keys()].some(h=>!used.has(h)))throw Error('包包含无关联资产');
+    return {records:[c],warnings:c.warnings,skipped:0,format:'GPT 资产迁移包',blobs};
+  }
   if(files.has('manifest.json')&&files.has('records/conversations.jsonl')){
     const mf=JSON.parse(files.get('manifest.json'));if(mf.format_version!=='1.0'||mf.profile!=='contextbridge-gpt-preview')throw Error('暂不支持该 CBF 版本或配置');
-    if(!Array.isArray(mf.files)||mf.files.length!==2)throw Error('CBF 清单异常');
-    const required=new Set(['records/conversations.jsonl','records/messages.jsonl']);
-    for(const f of mf.files){const b=files.get(f.path);if(!required.delete(f.path)||!b||b.length!==f.bytes||sha(b)!==f.sha256)throw Error('CBF 文件校验失败')}
+    const blobs=verifiedFiles(files,mf,new Set(['records/conversations.jsonl','records/messages.jsonl']));
     const convs=JSON.parse('['+files.get('records/conversations.jsonl').toString().trim().split('\n').filter(Boolean).join(',')+']');
     const msgs=JSON.parse('['+files.get('records/messages.jsonl').toString().trim().split('\n').filter(Boolean).join(',')+']');
     const mm=new Map();for(const m of msgs){if(!mm.has(m.conversation_id))mm.set(m.conversation_id,[]);const {conversation_id,...rest}=m;mm.get(conversation_id).push(rest)}
     const seen=new Set();for(const c of convs){if(typeof c.package_key!=='string'||seen.has(c.package_key)||typeof c.account!=='string')throw Error('CBF 会话标识异常');seen.add(c.package_key);const {package_key,account,...rest}=c;records.push({...validate({...rest,messages:mm.get(package_key)||[]}),account});mm.delete(package_key)}
-    if(mm.size)throw Error('CBF 悬空消息');return {records,warnings,skipped,format:'CBF'};
+    if(mm.size)throw Error('CBF 悬空消息');
+    const used=new Set(records.flatMap(c=>assetRefs(c).map(b=>b.sha256)));if([...used].some(h=>!blobs.has(h))||[...blobs.keys()].some(h=>!used.has(h)))throw Error('CBF 资产关联不一致');
+    return {records,warnings,skipped,format:'CBF',blobs};
   }
   for(const [path,bytes] of files){
     if(files.size>1&&!/(^|\/)conversations(?:[-_]?\d+)?\.json$/i.test(path))continue;
@@ -154,6 +186,7 @@ export function openVault(path){
     CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY, account TEXT NOT NULL, source_id TEXT NOT NULL, hash TEXT NOT NULL, title TEXT NOT NULL, updated_at TEXT, imported_at TEXT NOT NULL, data TEXT NOT NULL, UNIQUE(account,source_id,hash));
     CREATE INDEX IF NOT EXISTS conv_source ON conversations(account,source_id,imported_at);
     CREATE TABLE IF NOT EXISTS batches(id TEXT PRIMARY KEY, date TEXT, account TEXT, report TEXT);
+    CREATE TABLE IF NOT EXISTS assets(sha256 TEXT PRIMARY KEY, data BLOB NOT NULL);
     CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(id UNINDEXED,body, tokenize='trigram');`);
   return db;
 }
@@ -164,17 +197,23 @@ export function commit(db,parsed,account,indices){
   try{
     const insert=db.prepare('INSERT INTO conversations VALUES(?,?,?,?,?,?,?,?)'),find=db.prepare('SELECT id,hash FROM conversations WHERE account=? AND source_id=?'),idx=db.prepare('INSERT INTO search_index VALUES(?,?)');
     for(const i of unique){const {account:original,...c}=parsed.records[i],a=parsed.format==='CBF'?original:account;validate(c);if(typeof a!=='string'||!a.trim()||a.length>80)throw Error('账号别名非法');
+      for(const b of assetRefs(c)){
+        const bytes=parsed.blobs?.get(b.sha256);
+        if(!bytes||sha(bytes)!==b.sha256)throw Error('资产文件缺失或校验失败');
+        db.prepare('INSERT OR IGNORE INTO assets VALUES(?,?)').run(b.sha256,bytes);
+      }
       const data=JSON.stringify(canonical(c)),hash=sha(data),old=find.all(a,c.source_id);if(old.some(x=>x.hash===hash)){report.duplicates++;continue}
       const id=randomUUID();insert.run(id,a,c.source_id,hash,c.title,c.updated_at,new Date().toISOString(),data);idx.run(id,c.title+'\n'+c.messages.flatMap(m=>m.blocks.map(b=>b.text||b.name||'')).join('\n'));report.added++;if(old.length)report.revisions++;
     }
     db.prepare('INSERT INTO batches VALUES(?,?,?,?)').run(randomUUID(),new Date().toISOString(),account,JSON.stringify(report));db.exec('COMMIT');return report;
   }catch(e){db.exec('ROLLBACK');throw e}
 }
-export function archive(rows){
+export function archive(rows,getAsset){
   const conv=[],msgs=[];
   for(const row of rows){const {messages,...c}=JSON.parse(row.data);conv.push({...c,account:row.account,package_key:row.id});for(const m of messages)msgs.push({...m,conversation_id:row.id})}
   const records={'records/conversations.jsonl':conv.map(x=>JSON.stringify(x)).join('\n'),'records/messages.jsonl':msgs.map(x=>JSON.stringify(x)).join('\n')};
-  const manifest={format_version:'1.0',profile:'contextbridge-gpt-preview',package_id:randomUUID(),created_at:new Date().toISOString(),producer:'ContextBridge 0.3.0',capabilities:['chatgpt-visible-text','message-tree','web-visible-snapshot'],counts:{conversations:conv.length,messages:msgs.length},completeness:'visible text only; attachments unavailable; web snapshots may be incomplete',redaction_profile:'visible user/assistant messages only',files:Object.entries(records).map(([path,s])=>({path,bytes:Buffer.byteLength(s),sha256:sha(s)}))};
+  for(const b of msgs.flatMap(m=>m.blocks.filter(b=>b.type==='asset'))){const path='assets/'+b.sha256;if(!records[path]){const raw=getAsset?.(b.sha256),bytes=raw&&Buffer.from(raw);if(!bytes||sha(bytes)!==b.sha256)throw Error('本地资产缺失或损坏');records[path]=bytes}}
+  const manifest={format_version:'1.0',profile:'contextbridge-gpt-preview',package_id:randomUUID(),created_at:new Date().toISOString(),producer:'ContextBridge 0.4.0',capabilities:['chatgpt-visible-text','message-tree','web-visible-snapshot','assets','links'],counts:{conversations:conv.length,messages:msgs.length},completeness:'web snapshots may be incomplete; asset availability is per-message',redaction_profile:'visible user/assistant messages only',files:Object.entries(records).map(([path,s])=>({path,bytes:Buffer.byteLength(s),sha256:sha(s)}))};
   return zip({'manifest.json':JSON.stringify(manifest,null,2),...records});
 }
 export function handoff(c,leaf,goal,budget){
@@ -183,7 +222,7 @@ export function handoff(c,leaf,goal,budget){
   const ms=branch(c,leaf),selected=[];let used=header.length+180;
   if(used>budget)throw Error('目标或标题超过预算');
   for(const m of ms.slice().reverse()){
-    const body=m.blocks.map(b=>b.type==='text'?b.text:'[缺失：'+(b.name||b.kind)+']').join('\n');
+    const body=m.blocks.map(b=>b.type==='text'?b.text:b.type==='asset'?'[资产：'+b.name+'；'+b.availability+'；需从迁移包单独提供文件；SHA-256 '+b.sha256+']':b.type==='link'?'[网页：'+b.label+'；'+b.url+']':'[缺失：'+(b.name||b.kind)+']').join('\n');
     const fence='`'.repeat(Math.max(3,...(body.match(/`+/g)||[]).map(s=>s.length+1)));
     const part='### '+m.role+' · '+m.id+'\n'+fence+'text\n'+body+'\n'+fence+'\n\n';
     if(used+part.length>budget)break;selected.unshift(part);used+=part.length;

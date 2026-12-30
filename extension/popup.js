@@ -1,4 +1,5 @@
 import {captureVisibleConversation} from './capture.js';
+import {makeBundle,encodeBase64} from './bundle.js';
 const $=id=>document.getElementById(id);
 let result=null,activeScan=null;
 function status(s,error=false){$('status').textContent=s;$('status').className=error?'error':''}
@@ -15,12 +16,12 @@ async function collect(scan=false){
     if(u.protocol!=='https:'||!['chatgpt.com','chat.openai.com'].includes(u.hostname))throw Error('请先打开 ChatGPT 历史会话。');
     activeScan=scan?{id:crypto.randomUUID(),tabId:tab.id,cancel:false}:null;
     $('scanProgress').hidden=!scan;$('progress').value=0;$('progressText').textContent='正在准备扫描…';$('cancelScan').disabled=false;
-    const [injection]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:captureVisibleConversation,args:[{scan,id:activeScan?.id||''}]});
+    const [injection]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:captureVisibleConversation,args:[{scan,id:activeScan?.id||'',assets:$('captureImages').checked,links:$('captureLinks').checked,downloads:$('captureFiles').checked}]});
     const data=injection?.result;
     if(data?.error)throw Error(data.error);
     if(!data||!Array.isArray(data.messages)||!data.messages.length)throw Error('没有获取到有效会话。请刷新页面后重试。');
     if(new Blob([JSON.stringify(data)]).size>32*1024*1024)throw Error('当前可见会话超过 32 MB，暂不支持导出。');
-    result=data;$('title').textContent=data.title;$('messages').textContent=data.messages.length;$('attachments').textContent=data.messages.reduce((a,m)=>a+m.attachments.length,0);
+    result=data;$('title').textContent=data.title;$('messages').textContent=data.messages.length;renderAssets();
     $('warnings').textContent=data.warnings.join('\n');$('excerpt').textContent=data.messages.slice(-3).map(m=>(m.role==='user'?'你':'GPT')+'：'+m.text.slice(0,400)).join('\n\n');$('preview').hidden=false;
     status(scan?(data.scan?.status==='reached_end'?'已扫描至首尾，请核对数量后保存。':'已取得部分扫描结果，请检查缺失提示后保存。'):'读取成功。长会话建议使用自动扫描。');
   }catch(e){status(e.message||'读取失败。',true)}finally{$('capture').disabled=$('scan').disabled=false;$('scanProgress').hidden=true;activeScan=null}
@@ -28,10 +29,35 @@ async function collect(scan=false){
 $('capture').onclick=()=>collect(false);
 $('scan').onclick=()=>collect(true);
 $('cancelScan').onclick=()=>{if(activeScan){activeScan.cancel=true;$('cancelScan').disabled=true;status('正在停止扫描并恢复原滚动位置…')}};
-$('save').onclick=()=>{
-  if(!result)return;
-  const blob=new Blob([JSON.stringify(result,null,2)],{type:'application/json;charset=utf-8'});
-  const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='ContextBridge-GPT-'+result.conversation_id+'.json';a.click();
-  setTimeout(()=>URL.revokeObjectURL(url),30000);status('已请求下载。请检查浏览器下载记录，然后导入语桥。');
+function renderAssets(){
+  const all=result.messages.flatMap((m,mi)=>m.attachments.map((a,ai)=>({a,mi,ai})));
+  const stored=all.filter(x=>x.a.data).length;$('attachments').textContent=stored+'/'+all.length;
+  $('assetList').replaceChildren();$('assetTarget').replaceChildren(new Option('选择要补充的附件',''));
+  for(const {a,mi,ai} of all){
+    const line=document.createElement('div');line.className='asset-row';line.textContent='消息 '+(mi+1)+' · '+a.name+' · '+(a.data?(a.availability==='preview'?'图片预览':'已收录文件'):'缺失');$('assetList').append(line);
+    $('assetTarget').append(new Option('消息 '+(mi+1)+'：'+a.name,mi+':'+ai));
+  }
+  for(let mi=0;mi<result.messages.length;mi++)$('assetTarget').append(new Option('追加文件 / 网页快照到消息 '+(mi+1),mi+':-1'));
+  $('assetList').hidden=!all.length;$('assetTarget').disabled=!result.messages.length;$('addAsset').disabled=!result.messages.length;
+  $('linkCount').textContent='网页链接 '+result.messages.reduce((n,m)=>n+(m.links?.length||0),0)+' 条';
+}
+$('addAsset').onclick=()=>{if(result&&$('assetTarget').value)$('assetFile').click();else status('请先选中需要补充的附件。',true)};
+$('assetFile').onchange=async()=>{
+  try{
+    const f=$('assetFile').files[0];if(!f||!result)return;
+    const [mi,ai]=$('assetTarget').value.split(':').map(Number),m=result.messages[mi],a=ai===-1?{kind:'file',name:f.name.slice(0,250)}:m?.attachments[ai];
+    if(!m||!a)throw Error('请选择附件或消息');
+    if(!f.size||f.size>16*1024*1024)throw Error('单个补充文件需在 16 MB 以内');
+    const existing=result.messages.flatMap(m=>m.attachments).reduce((n,b)=>n+(b!==a&&b.data?b.data.length*3/4:0),0);
+    if(existing+f.size>48*1024*1024)throw Error('附件总量超过 48 MB');
+    a.data=encodeBase64(new Uint8Array(await f.arrayBuffer()));a.mime=/^[a-zA-Z0-9][a-zA-Z0-9!#$&^_.+-]{0,90}\/[a-zA-Z0-9][a-zA-Z0-9!#$&^_.+-]{0,90}$/.test(f.type)?f.type:'application/octet-stream';a.availability='manual';a.name=f.name.slice(0,250);if(ai===-1)m.attachments.push(a);renderAssets();status('已关联你选择的本地文件。');
+  }catch(e){status(e.message,true)}finally{$('assetFile').value=''}
 };
-$('copy').onclick=async()=>{if(!result)return;try{await navigator.clipboard.writeText(JSON.stringify(result,null,2));status('已复制迁移 JSON。')}catch{status('浏览器未允许剪贴板，请使用下载方式。',true)}};
+$('save').onclick=async()=>{
+  if(!result)return;
+  $('save').disabled=true;try{const blob=await makeBundle(result);
+    const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='ContextBridge-GPT-'+result.conversation_id+'.zip';a.click();
+    setTimeout(()=>URL.revokeObjectURL(url),30000);status('已请求下载完整迁移 ZIP。请检查浏览器下载记录，然后导入语桥。');
+  }catch(e){status(e.message,true)}finally{$('save').disabled=false}
+};
+$('copy').onclick=async()=>{if(!result)return;try{const copy=structuredClone(result);for(const m of copy.messages)for(const a of m.attachments){delete a.data;delete a.mime;delete a.availability}await navigator.clipboard.writeText(JSON.stringify(copy,null,2));status('已复制仅文字及资产索引 JSON；实际文件需通过 ZIP 保存。')}catch{status('浏览器未允许剪贴板，请使用下载方式。',true)}};
