@@ -1,0 +1,9 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>语桥 · 批量迁移</title><link rel="stylesheet" href="batch.css"></head><body>
+<header><div class="logo">CB</div><div><h1>语桥 · 批量迁移</h1><small>ContextBridge 0.5.0</small></div></header>
+<main><div class="intro"><h2>选择会话并开始扫描</h2><p>仅列出原 GPT 页面已加载的会话目录。请先在 GPT 展开目标项目并打开扩展的批量入口，以添加更多会话。扫描期间列表保存在本地；不访问密码、Cookie 或私有 API，不上传数据。</p></div>
+<section class="toolbar"><label>历史任务 <select id="jobs"></select></label><button id="refresh">刷新任务</button><button id="selectAll">全选</button><button id="clearSelection">取消全选</button><input id="filter" placeholder="搜索会话标题" aria-label="搜索会话"><button id="removeJob">删除本地任务</button></section>
+<section class="summary"><div><strong id="total">0</strong><span>发现</span></div><div><strong id="selected">0</strong><span>已选</span></div><div><strong id="done">0</strong><span>到达首尾</span></div><div><strong id="partial">0</strong><span>部分结果</span></div><div><strong id="failed">0</strong><span>失败</span></div></section>
+<section class="controls"><label><input type="checkbox" id="images" checked> 图片预览</label><label><input type="checkbox" id="links" checked> 网页链接</label><label><input type="checkbox" id="files"> 尝试同源下载文件</label><button class="primary" id="start">开始 / 继续所选任务</button><button id="stop" disabled>暂停</button><button id="export">导出选中已采集会话 ZIP</button><button id="report">导出任务报告</button></section>
+<p id="status" role="status" class="status"></p><progress id="progress" max="100" value="0" hidden></progress>
+<div class="table-wrap"><table><thead><tr><th>选择</th><th>会话</th><th>状态</th><th>消息数</th><th>尝试次数</th><th>诊断 / 操作</th></tr></thead><tbody id="tasks"></tbody></table></div>
+<p class="note">“到达首尾”仅表示扫描达到网页顶部和底部且未检测到相邻区间断层，不等同于服务端历史完整。任务中断后可重新打开此页面继续；本地结果受浏览器存储配额限制。扫描时会打开临时 GPT 标签页，请不要手动切换该标签页的地址。</p></main><script type="module" src="batch.js"></script></body></html>

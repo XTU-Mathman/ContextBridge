@@ -1,5 +1,7 @@
 import {captureVisibleConversation} from './capture.js';
 import {makeBundle,encodeBase64} from './bundle.js';
+import {discoverConversations,createJob} from './batch-model.js';
+import {saveJob} from './batch-store.js';
 const $=id=>document.getElementById(id);
 let result=null,activeScan=null;
 function status(s,error=false){$('status').textContent=s;$('status').className=error?'error':''}
@@ -28,6 +30,16 @@ async function collect(scan=false){
 }
 $('capture').onclick=()=>collect(false);
 $('scan').onclick=()=>collect(true);
+$('batch').onclick=async()=>{
+  $('batch').disabled=true;
+  try{const [tab]=await chrome.tabs.query({active:true,currentWindow:true});let candidates=[];
+    if(tab?.url&&/^https:\/\/(chatgpt\.com|chat\.openai\.com)\//.test(tab.url)){
+      const [injection]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:discoverConversations});candidates=injection?.result||[];
+    }
+    const job=candidates.length?createJob(candidates):null;if(job)await saveJob(job);
+    await chrome.tabs.create({url:chrome.runtime.getURL('batch.html')+(job?'?job='+encodeURIComponent(job.id):'')});
+  }catch(e){status(e.message,true)}finally{$('batch').disabled=false}
+};
 $('cancelScan').onclick=()=>{if(activeScan){activeScan.cancel=true;$('cancelScan').disabled=true;status('正在停止扫描并恢复原滚动位置…')}};
 function renderAssets(){
   const all=result.messages.flatMap((m,mi)=>m.attachments.map((a,ai)=>({a,mi,ai})));

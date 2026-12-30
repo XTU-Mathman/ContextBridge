@@ -40,3 +40,20 @@ export async function makeBundle(raw){
   files.set('manifest.json',enc.encode(JSON.stringify(manifest,null,2)));
   return zipStore(files);
 }
+// Flat archive with content-addressed assets shared by all captured conversations.
+export async function makeBatchBundle(captures,report){
+  if(!Array.isArray(captures)||!captures.length||captures.length>100)throw Error('请选择 1–100 个已采集会话');
+  const files=new Map(),seen=new Set();let size=0;
+  const put=(path,b)=>{if(files.has(path))return;size+=b.length;if(size>96*1024*1024)throw Error('批量包超过 96 MB');files.set(path,b)};
+  for(const raw of captures){
+    const c=structuredClone(raw),id=c.conversation_id;
+    if(typeof id!=='string'||!/^[-a-zA-Z0-9_]{1,160}$/.test(id)||seen.has(id))throw Error('会话标识重复或无效');seen.add(id);
+    for(const m of c.messages)for(const a of m.attachments){if(typeof a.data!=='string')continue;const b=unbase64(a.data);delete a.data;if(!b.length)continue;const hash=await digest(b);a.sha256=hash;put('assets/'+hash,b)}
+    put('conversations/'+id+'.json',enc.encode(JSON.stringify(c)));
+    put('conversations/'+id+'.md',enc.encode(markdown(c)));
+  }
+  put('batch-report.json',enc.encode(JSON.stringify({tasks:report},null,2)));
+  const manifest={profile:'contextbridge.batch-assets/1',format_version:'1.0',conversations:[...seen],files:[]};
+  for(const [path,b] of files)manifest.files.push({path,bytes:b.length,sha256:await digest(b)});
+  files.set('manifest.json',enc.encode(JSON.stringify(manifest,null,2)));return zipStore(files);
+}

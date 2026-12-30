@@ -212,8 +212,8 @@ export function captureVisibleConversation(options={}) {
           await pause(500);continue;
         }
         bottomStable=0;
-        host.scrollTop=Math.min(max,top+Math.max(40,Math.floor(view*0.65)));
-        await pause(240);
+        host.scrollTop=Math.min(max,top+Math.max(40,Math.floor(view*(options.retry?0.4:0.65))));
+        await pause(options.retry?420:240);
         if(Math.abs(host.scrollTop-top)<2){if(++stalled>=5){endReason='stalled';break}}else stalled=0;
       }
     }catch(e){endReason='unreadable';warnings.add('扫描异常：'+String(e?.message||'未知错误').slice(0,300))}

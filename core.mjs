@@ -146,6 +146,20 @@ export function parseInput(buf,name){
   if(buf.length>MAX)throw Error('文件超过 128 MB');
   const files=buf[0]===80&&buf[1]===75?unzip(buf):new Map([[name,buf]]);
   const records=[],warnings=[];let skipped=0;
+  if(files.has('manifest.json')&&files.has('batch-report.json')){
+    const mf=JSON.parse(files.get('manifest.json'));
+    if(mf.profile!=='contextbridge.batch-assets/1'||mf.format_version!=='1.0'||!Array.isArray(mf.conversations)||mf.conversations.length<1||mf.conversations.length>100||new Set(mf.conversations).size!==mf.conversations.length||mf.conversations.some(id=>typeof id!=='string'||!/^[-a-zA-Z0-9_]{1,160}$/.test(id)))throw Error('批量包清单无效');
+    const required=new Set(['batch-report.json']);for(const id of mf.conversations){required.add('conversations/'+id+'.json');required.add('conversations/'+id+'.md')}
+    const blobs=verifiedFiles(files,mf,required);
+    for(const id of mf.conversations){const raw=JSON.parse(files.get('conversations/'+id+'.json'));if(raw.conversation_id!==id)throw Error('批量包会话 ID 不匹配');records.push(normalizeCapture(raw,blobs))}
+    const used=new Set(records.flatMap(c=>assetRefs(c).map(b=>b.sha256)));if([...blobs.keys()].some(h=>!used.has(h)))throw Error('包包含无关联资产');
+    const report=JSON.parse(files.get('batch-report.json'));if(!Array.isArray(report.tasks)||report.tasks.length>500)throw Error('批量报告无效');
+    const problems=report.tasks.filter(t=>t&&t.status!=='complete');
+    skipped=report.tasks.filter(t=>t&&['failed','pending','interrupted','running'].includes(t.status)).length;
+    if(problems.length)warnings.push('批量任务包含 '+problems.length+' 个未达到扫描首尾的会话，请检查报告。');
+    for(const t of problems.slice(0,20))warnings.push(String(t.title||t.id||'未命名').slice(0,150)+'：'+String(t.status||'unknown').slice(0,30)+'；'+String(t.diagnostic||'').slice(0,300));
+    return {records,warnings,skipped,format:'GPT 批量迁移包',blobs};
+  }
   if(files.has('manifest.json')&&files.has('conversation.json')){
     const mf=JSON.parse(files.get('manifest.json'));if(mf.profile!=='contextbridge.capture-assets/1'||mf.format_version!=='1.0')throw Error('不支持的资产包版本');
     const blobs=verifiedFiles(files,mf,new Set(['conversation.json','conversation.md'])),c=normalizeCapture(JSON.parse(files.get('conversation.json')),blobs);
@@ -213,7 +227,7 @@ export function archive(rows,getAsset){
   for(const row of rows){const {messages,...c}=JSON.parse(row.data);conv.push({...c,account:row.account,package_key:row.id});for(const m of messages)msgs.push({...m,conversation_id:row.id})}
   const records={'records/conversations.jsonl':conv.map(x=>JSON.stringify(x)).join('\n'),'records/messages.jsonl':msgs.map(x=>JSON.stringify(x)).join('\n')};
   for(const b of msgs.flatMap(m=>m.blocks.filter(b=>b.type==='asset'))){const path='assets/'+b.sha256;if(!records[path]){const raw=getAsset?.(b.sha256),bytes=raw&&Buffer.from(raw);if(!bytes||sha(bytes)!==b.sha256)throw Error('本地资产缺失或损坏');records[path]=bytes}}
-  const manifest={format_version:'1.0',profile:'contextbridge-gpt-preview',package_id:randomUUID(),created_at:new Date().toISOString(),producer:'ContextBridge 0.4.0',capabilities:['chatgpt-visible-text','message-tree','web-visible-snapshot','assets','links'],counts:{conversations:conv.length,messages:msgs.length},completeness:'web snapshots may be incomplete; asset availability is per-message',redaction_profile:'visible user/assistant messages only',files:Object.entries(records).map(([path,s])=>({path,bytes:Buffer.byteLength(s),sha256:sha(s)}))};
+  const manifest={format_version:'1.0',profile:'contextbridge-gpt-preview',package_id:randomUUID(),created_at:new Date().toISOString(),producer:'ContextBridge 0.5.0',capabilities:['chatgpt-visible-text','message-tree','web-visible-snapshot','assets','links'],counts:{conversations:conv.length,messages:msgs.length},completeness:'web snapshots may be incomplete; asset availability is per-message',redaction_profile:'visible user/assistant messages only',files:Object.entries(records).map(([path,s])=>({path,bytes:Buffer.byteLength(s),sha256:sha(s)}))};
   return zip({'manifest.json':JSON.stringify(manifest,null,2),...records});
 }
 export function handoff(c,leaf,goal,budget){
