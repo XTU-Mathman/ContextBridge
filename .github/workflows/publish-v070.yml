@@ -1,0 +1,40 @@
+name: Publish ContextBridge v0.7.0
+on:
+  push:
+    branches: [release-staging]
+    paths: ['.github/workflows/publish-v070.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'XTU-Mathman/ContextBridge'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify exact release archives and source
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '519855cfcc4aeb25d863d0828b7edd24158da27ddadf421b609ecfedf90f5bf9  ContextBridge-v0.7.0.bundle' | sha256sum -c -
+          echo '89c0c241d17dcf3382834fdf699b63e7a602d8d3464030995813f2cd17c6ba3c  ContextBridge-V0.7.0.zip' | sha256sum -c -
+          git bundle verify ContextBridge-v0.7.0.bundle
+          git fetch --no-tags "$PWD/ContextBridge-v0.7.0.bundle" refs/heads/main:refs/heads/source-v07 refs/tags/v0.7.0:refs/tags/v0.7.0
+          test "$(git rev-parse source-v07)" = 3dd0504ffdecb6a72dd974f86a48552ba2ebfcd8
+          test "$(git rev-parse v0.7.0)" = 3dd0504ffdecb6a72dd974f86a48552ba2ebfcd8
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Run release tests
+        run: |
+          git worktree add --detach /tmp/contextbridge-v070 source-v07
+          cd /tmp/contextbridge-v070
+          npm test
+      - name: Fast-forward main and publish verified ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git push origin refs/heads/source-v07:refs/heads/main
+          git push origin refs/tags/v0.7.0:refs/tags/v0.7.0
+          gh release create v0.7.0 ContextBridge-V0.7.0.zip --verify-tag --title 'ContextBridge v0.7.0 · 资产中心' --notes '全局资产列表、状态筛选、SHA-256 校验、手动补全与历史修订、按文件名匹配、网页快照关联、去重分包及基本 Markdown 阅读和安全预览。PDF 下载后阅读，LaTeX 保留源码。仅迁移有权访问或人工提供的内容。' --latest
