@@ -51,7 +51,7 @@ export function captureVisibleConversation(options={}) {
   try {
   const u=new URL(location.href);
   if(u.protocol!=='https:'||!['chatgpt.com','chat.openai.com'].includes(u.hostname))throw Error('请在 ChatGPT 的会话页面使用语桥。');
-  const match=u.pathname.match(/\/c\/([a-zA-Z0-9_-]+)\/?$/);
+  const match=u.pathname.match(/^\/(?:g\/([a-zA-Z0-9_-]{1,200})\/)?c\/([a-zA-Z0-9_-]{1,160})\/?$/);
   if(!match)throw Error('当前页面没有已保存的会话 ID；请打开一个历史会话。');
   const visible=e=>{
     if(e.closest('[hidden],[inert],[aria-hidden="true"],[data-app-shell-active-page="false"]'))return false;
@@ -65,7 +65,7 @@ export function captureVisibleConversation(options={}) {
   const messages=[],seen=new Set(),warnings=new Set();
   // New ChatGPT work/chat shell exposes message bubbles and assistant response
   // containers, not the legacy data-message-author-role attribute.
-  const conversation=[...document.querySelectorAll('[data-chatgpt-conversation-selection-target]')].find(e=>e.getAttribute('data-chatgpt-conversation-selection-target')===match[1]&&!e.closest('[data-app-shell-active-page="false"]'));
+  const conversation=[...document.querySelectorAll('[data-chatgpt-conversation-selection-target]')].find(e=>e.getAttribute('data-chatgpt-conversation-selection-target')===match[2]&&!e.closest('[data-app-shell-active-page="false"]'));
   const scope=conversation||document;
   const roleOf=e=>e.getAttribute('data-message-author-role')||(e.hasAttribute('data-chatgpt-assistant-response')?'assistant':e.hasAttribute('data-user-message-bubble')?'user':'');
   const selector='[data-message-author-role],[data-user-message-bubble="true"],[data-chatgpt-assistant-response]';
@@ -130,7 +130,7 @@ export function captureVisibleConversation(options={}) {
   warnings.add(options.assets||options.links||options.downloads?'图片仅保存可读预览；文件仅尝试明确的同源下载链接或手动补充；网页链接去除查询参数与片段。':'链接仅保存显示文字；附件只保存占位，不下载附件文件。');
   if(messages.some(m=>m.id.startsWith('visible-')))warnings.add('部分消息没有稳定网页 ID，使用本次顺序编号。');
   const title=(document.title||'ChatGPT 会话').replace(/\s*[-–|]\s*ChatGPT\s*$/i,'').trim().slice(0,500)||'ChatGPT 会话';
-  return {format:'contextbridge.capture/1',source:'chatgpt-web',conversation_id:match[1],title,captured_at:new Date().toISOString(),messages,warnings:[...warnings]};
+  return {format:'contextbridge.capture/1',source:'chatgpt-web',conversation_id:match[2],...(match[1]?{project:{id:match[1],name:''}}:{}),title,captured_at:new Date().toISOString(),messages,warnings:[...warnings]};
   } catch(e) {
     return {error:String(e?.message||'读取失败').slice(0,500)};
   }
@@ -153,7 +153,7 @@ export function captureVisibleConversation(options={}) {
     if(!host){let p=root.querySelector('[data-message-author-role],[data-user-message-bubble="true"],[data-chatgpt-assistant-response]');while(p&&p!==document.body){const s=getComputedStyle(p);if(/auto|scroll/.test(s.overflowY)&&p.clientHeight>0&&p.scrollHeight>p.clientHeight+2){host=p;break}p=p.parentElement}}
     if(!host){
       // A short conversation may not scroll; never fall back to scrolling an unrelated pane.
-      return {...initial,scan:{status:'single_snapshot',steps:1,reached_top:false,reached_bottom:false,gaps:0},warnings:[...initial.warnings,'未检测到独立滚动容器，仅保留当前快照。']};
+      return {...initial,scan:{status:'single_snapshot',steps:1,reached_top:false,reached_bottom:false,gaps:0,reason:'no_scroll_host'},warnings:[...initial.warnings,'未检测到独立滚动容器，仅保留当前快照。']};
     }
     if(globalThis.__contextBridgeScan?.running)return {error:'已有扫描正在运行，请等待或取消。'};
     const control={running:true,cancel:false,id:String(options.id||'')};globalThis.__contextBridgeScan=control;
@@ -174,11 +174,16 @@ export function captureVisibleConversation(options={}) {
       const ids=data.messages.map(m=>m.id);
       if(ids.some(id=>id.startsWith('visible-'))){endReason='unstable_ids';return false}
       if(lastIds.length&&!ids.some(id=>lastIds.includes(id)))gaps++;
+      const shared=ids.filter(id=>lastIds.includes(id));if(shared.join('|')!==lastIds.filter(id=>ids.includes(id)).join('|'))changed=true;
       lastIds=ids;
       for(let i=0;i<data.messages.length;i++){
-        const m=data.messages[i],value=JSON.stringify(m),size=encoder.encode(value).length,old=entries.get(m.id);
-        if(bytes-(sizes.get(m.id)||0)+size>26*1024*1024||(!old&&order.length>=20000)){endReason='size_limit';return false}
-        if(old&&JSON.stringify(old)!==value)changed=true;
+        const m=data.messages[i],old=entries.get(m.id);
+        if(old){
+          const identity=a=>JSON.stringify((a||[]).map(x=>[x.kind,x.name]));
+          if(old.text!==m.text||identity(old.attachments)!==identity(m.attachments)||JSON.stringify(old.links||[])!==JSON.stringify(m.links||[]))changed=true;
+          else for(let j=0;j<m.attachments.length;j++){const a=m.attachments[j],prior=old.attachments[j];if(!a.data&&prior.data)m.attachments[j]=prior;else if(a.data&&prior.data&&a.data!==prior.data)changed=true}
+        }
+        const size=encoder.encode(JSON.stringify(m)).length;if(bytes-(sizes.get(m.id)||0)+size>26*1024*1024||(!old&&order.length>=20000)){endReason='size_limit';return false}
         bytes+=size-(sizes.get(m.id)||0);sizes.set(m.id,size);entries.set(m.id,m);
         if(!old){
           // Preserve DOM order even if lazy loading inserts preceding messages.
@@ -192,8 +197,9 @@ export function captureVisibleConversation(options={}) {
     try{
       host.style.scrollBehavior='auto';host.scrollTop=0;await pause(450);
       // Some layouts prepend older history asynchronously at the top.
-      for(let i=0;i<3&&live()&&!control.cancel;i++){host.scrollTop=0;await pause(250)}
-      reachedTop=host.scrollTop<=3;
+      let topStable=0,previousHeight=-1;
+      for(let i=0;i<12&&live()&&!control.cancel;i++){host.scrollTop=0;await pause(options.retry?450:300);const h=host.scrollHeight;topStable=host.scrollTop<=3&&Math.abs(h-previousHeight)<=3?topStable+1:0;previousHeight=h;if(topStable>=3)break}
+      reachedTop=topStable>=3;
       let bottomStable=0,lastBottomHeight=-1,empty=0,stalled=0;
       while(steps<maxSteps&&Date.now()-start<maxTime){
         if(!live()){endReason='navigated';break}
@@ -224,7 +230,7 @@ export function captureVisibleConversation(options={}) {
     }
     if(endReason==='navigated')return {error:'扫描期间切换了会话，已停止；未将不同会话混合。'};
     if(!order.length){
-      return {...initial,scan:{status:'single_snapshot',steps,reached_top:reachedTop,reached_bottom:false,gaps},warnings:[...initial.warnings,'自动扫描未取得稳定消息 ID 或被中断，仅返回初始快照。']};
+      return {...initial,scan:{status:'single_snapshot',steps,reached_top:reachedTop,reached_bottom:false,gaps,reason:endReason},warnings:[...initial.warnings,'自动扫描未取得稳定消息 ID 或被中断，仅返回初始快照。']};
     }
     const verifiedBounds=reachedTop&&reachedBottom&&gaps===0&&!changed;
     const status=verifiedBounds?'reached_end':'partial';
@@ -233,6 +239,6 @@ export function captureVisibleConversation(options={}) {
     warnings.delete('检测到虚拟滚动：当前快照可能仅含屏幕附近的部分轮次；不代表完整会话。');
     warnings.add('自动滚动扫描只覆盖网页实际展示的消息；隐藏分支、缺失附件及服务端未加载内容仍不可验证。');
     warnings.add(verifiedBounds?'已到达顶部和底部，未检测到相邻采集区间断层；不保证原账号完整历史。':'扫描结果可能不完整：'+(labels[endReason]||endReason)+(gaps?'；相邻区间出现未重叠':'')+(changed?'；同 ID 内容发生变化':'')+'。');
-    return {...initial,captured_at:new Date().toISOString(),messages:order.map(id=>entries.get(id)),warnings:[...warnings],scan:{status,steps,reached_top:reachedTop,reached_bottom:reachedBottom,gaps}};
+    return {...initial,captured_at:new Date().toISOString(),messages:order.map(id=>entries.get(id)),warnings:[...warnings],scan:{status,steps,reached_top:reachedTop,reached_bottom:reachedBottom,gaps,reason:endReason,changed}};
   }
 }

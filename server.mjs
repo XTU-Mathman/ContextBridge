@@ -1,4 +1,5 @@
 import http from 'node:http';
+import {auditCapture} from './extension/integrity.js';
 import {randomUUID} from 'node:crypto';
 import {mkdirSync,readFileSync} from 'node:fs';
 import {join,dirname} from 'node:path';
@@ -27,17 +28,19 @@ const server=http.createServer(async(req,res)=>{
     if(req.headers['x-contextbridge-token']!==session){json(res,{error:'本地会话校验失败'},403);return}
     if(req.method==='GET'&&p==='/api/list'){
       const q=(url.searchParams.get('q')||'').trim().slice(0,500),account=url.searchParams.get('account')||'',showAll=url.searchParams.get('all')==='1';
-      const clauses=[],args=[];
+      const project=url.searchParams.get('project')||'';const clauses=[],args=[];
       if(!showAll)clauses.push('c.rowid=(SELECT max(rowid) FROM conversations WHERE account=c.account AND source_id=c.source_id)');
       if(account){clauses.push('c.account=?');args.push(account)}
+      if(project==='__unknown')clauses.push("json_extract(c.data,'$.project.id') IS NULL");else if(project){clauses.push("json_extract(c.data,'$.project.id')=?");args.push(project)}
       if(q){clauses.push('c.id IN (SELECT id FROM search_index WHERE instr(lower(body),lower(?))>0)');args.push(q)}
       const where=clauses.length?' WHERE '+clauses.join(' AND '):'';
       const count=db.prepare('SELECT count(*) n FROM conversations c'+where).get(...args).n;
       const offset=Math.max(0,Math.min(1000000,Number(url.searchParams.get('offset'))||0));
-      const items=db.prepare('SELECT id,account,title,updated_at,imported_at,(SELECT count(*) FROM conversations WHERE account=c.account AND source_id=c.source_id) revisions FROM conversations c'+where+' ORDER BY coalesce(updated_at,imported_at) DESC,id LIMIT 100 OFFSET ?').all(...args,offset);
-      json(res,{items,count,accounts:db.prepare('SELECT DISTINCT account FROM conversations ORDER BY account').all().map(x=>x.account),total:db.prepare('SELECT count(*) n FROM conversations').get().n});return;
+      const items=db.prepare("SELECT id,account,title,updated_at,imported_at,json_extract(c.data,'$.project.id') project_id,json_extract(c.data,'$.project.name') project_name,(SELECT count(*) FROM conversations WHERE account=c.account AND source_id=c.source_id) revisions FROM conversations c"+where+' ORDER BY coalesce(updated_at,imported_at) DESC,id LIMIT 100 OFFSET ?').all(...args,offset);
+      const projects=db.prepare("SELECT json_extract(data,'$.project.id') id, max(json_extract(data,'$.project.name')) name FROM conversations WHERE json_extract(data,'$.project.id') IS NOT NULL GROUP BY 1 ORDER BY 2,1").all();
+      json(res,{items,count,projects,accounts:db.prepare('SELECT DISTINCT account FROM conversations ORDER BY account').all().map(x=>x.account),total:db.prepare('SELECT count(*) n FROM conversations').get().n});return;
     }
-    if(req.method==='GET'&&p==='/api/conversation'){const row=rowById(url.searchParams.get('id'));const c=JSON.parse(row.data);json(res,{...c,id:row.id,account:row.account,leaves:leaves(c)});return}
+    if(req.method==='GET'&&p==='/api/conversation'){const row=rowById(url.searchParams.get('id'));const c=JSON.parse(row.data);json(res,{...c,id:row.id,account:row.account,leaves:leaves(c),audit:auditCapture(c)});return}
     if(req.method==='GET'&&p==='/api/asset'){
       const c=JSON.parse(rowById(url.searchParams.get('id')).data),hash=url.searchParams.get('hash');
       const ref=c.messages.flatMap(m=>m.blocks).find(b=>b.type==='asset'&&b.sha256===hash);
@@ -47,7 +50,7 @@ const server=http.createServer(async(req,res)=>{
     if(req.method==='GET'&&p==='/api/batches'){json(res,db.prepare('SELECT * FROM batches ORDER BY date DESC LIMIT 100').all().map(x=>({...x,report:JSON.parse(x.report)})));return}
     if(req.method==='POST'&&p==='/api/inspect'){
       const bytes=await body(req,128*1024*1024),parsed=parseInput(bytes,url.searchParams.get('name')||'conversations.json'),id=randomUUID();staged.clear();staged.set(id,{parsed,expires:Date.now()+15*60*1000});
-      json(res,{id,format:parsed.format,skipped:parsed.skipped,warnings:parsed.warnings,items:parsed.records.map((c,i)=>({index:i,title:c.title,messages:c.messages.filter(m=>m.blocks.length).length,missing:c.missing,assets:c.messages.flatMap(m=>m.blocks).filter(b=>b.type==='asset').length,links:c.messages.flatMap(m=>m.blocks).filter(b=>b.type==='link').length,account:c.account}))});return;
+      json(res,{id,format:parsed.format,skipped:parsed.skipped,warnings:parsed.warnings,items:parsed.records.map((c,i)=>({index:i,title:c.title,messages:c.messages.filter(m=>m.blocks.length).length,missing:c.missing,assets:c.messages.flatMap(m=>m.blocks).filter(b=>b.type==='asset').length,links:c.messages.flatMap(m=>m.blocks).filter(b=>b.type==='link').length,account:c.account,project:c.project,audit:auditCapture(c)}))});return;
     }
     if(req.method==='POST'&&p==='/api/commit'){const x=JSON.parse(await body(req,2*1024*1024));const stage=staged.get(x.id);if(!stage||stage.expires<Date.now())throw Error('预览已过期，请重新导入');const report=commit(db,stage.parsed,x.account,x.indices);staged.delete(x.id);json(res,report);return}
     if(req.method==='POST'&&p==='/api/cancel'){staged.clear();json(res,{ok:true});return}

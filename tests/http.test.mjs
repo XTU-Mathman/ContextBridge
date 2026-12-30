@@ -10,7 +10,7 @@ test('local HTTP end-to-end workflow', {timeout:15000},async(t)=>{
   const data=mkdtempSync(join(tmpdir(),'cb-test-'));
   const child=spawn(process.execPath,['server.mjs'],{env:{...process.env,CB_DATA:data,CB_PORT:'0'},stdio:['ignore','pipe','pipe']});
   try{
-    const [out]=await once(child.stdout,'data');const origin=String(out).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+    const [out]=await Promise.race([once(child.stdout,'data'),once(child,'exit').then(([code])=>{throw Error('Local server exited before startup: '+code)})]);const origin=String(out).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
     let page;try{page=await(await fetch(origin)).text()}catch(e){if(e.cause?.code==='EACCES'){t.skip('当前运行沙箱阻止 loopback TCP；请在正常 Windows 环境重跑');return}throw e}
     assert(page.includes('ContextBridge'));const token=page.match(/name="cb-token" content="([^"]+)"/)[1];
     const headers={'X-ContextBridge-Token':token},call=(path,options={})=>fetch(origin+path,{...options,headers:{...headers,...options.headers}});
@@ -26,5 +26,5 @@ test('local HTTP end-to-end workflow', {timeout:15000},async(t)=>{
     const c=await(await call('/api/conversation?id='+id)).json();assert.equal(c.active_leaf,'m');
     const h=await(await call('/api/handoff',{method:'POST',body:JSON.stringify({id,leaf:'m',goal:'继续',budget:1000})})).json();assert(h.text.includes('测试迁移'));
     const b=Buffer.from(await(await call('/api/archive',{method:'POST',body:'{}'})).arrayBuffer());assert.equal(parseInput(b,'archive.cbf').records.length,1);
-  }finally{child.kill();await once(child,'exit');rmSync(data,{recursive:true,force:true})}
+  }finally{if(child.exitCode===null&&child.signalCode===null){const exited=once(child,'exit');child.kill();await exited}rmSync(data,{recursive:true,force:true})}
 });

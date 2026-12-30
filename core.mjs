@@ -92,6 +92,9 @@ export function normalize(raw){
   validate(result);return result;
 }
 export function validate(c){
+  if(c?.project!==undefined&&(!c.project||typeof c.project.id!=='string'||!/^[-a-zA-Z0-9_]{1,200}$/.test(c.project.id)||typeof c.project.name!=='string'||c.project.name.length>250))throw Error('项目元数据无效');
+  if(c?.scan_reason!==undefined&&(typeof c.scan_reason!=='string'||c.scan_reason.length>80))throw Error('扫描原因无效');
+  if(c?.scan_gaps!==undefined&&(!Number.isInteger(c.scan_gaps)||c.scan_gaps<0||c.scan_gaps>1000))throw Error('扫描断层无效');
   if(!c||typeof c.source_id!=='string'||!c.source_id||typeof c.title!=='string'||!Array.isArray(c.messages)||!Array.isArray(c.warnings)||!Number.isInteger(c.missing)||c.missing<0)throw Error('会话结构无效');
   for(const key of ['created_at','updated_at'])if(c[key]!==null&&(typeof c[key]!=='string'||!Number.isFinite(Date.parse(c[key]))))throw Error('无效时间');
   const map=new Map();
@@ -132,15 +135,15 @@ export function normalizeCapture(raw,blobs=new Map()){
     messages.push({id:m.id,parent_id:parent,role:m.role,created_at:null,blocks});seen.add(m.id);parent=m.id;
   }
   // Keep web snapshots separate from authoritative official export trees.
-  let scan_status=null;
+  let scan_status=null,scanMeta={};
   if(raw.scan!==undefined){
     const s=raw.scan;if(!s||!['reached_end','partial','single_snapshot'].includes(s.status)||!Number.isInteger(s.steps)||s.steps<0||s.steps>1000||typeof s.reached_top!=='boolean'||typeof s.reached_bottom!=='boolean'||!Number.isInteger(s.gaps)||s.gaps<0||s.status==='reached_end'&&(!s.reached_top||!s.reached_bottom||s.gaps!==0))throw Error('扫描诊断无效');
-    scan_status=s.status;
+    scan_status=s.status;if(typeof s.reason==='string'&&s.reason.length<=80)scanMeta.scan_reason=s.reason;if(s.reason)scanMeta.scan_gaps=s.gaps;
   }
   const warnings=[...new Set([scan_status==='reached_end'?'网页滚动扫描达到首尾；原始会话完整性仍不可验证。':'网页采集仅代表当前已加载分支，完整性未知。',...raw.warnings])];
   // The capture timestamp is informational; excluding it from the normalized
   // record allows an otherwise identical capture to deduplicate.
-  return validate({source_id:'web:'+raw.conversation_id,title:raw.title||'ChatGPT 网页会话',created_at:null,updated_at:null,active_leaf:parent,messages,missing,warnings,source_kind:'chatgpt-web-visible',completeness:'unknown',...(scan_status?{scan_status}:{})});
+  return validate({source_id:'web:'+raw.conversation_id,title:raw.title||'ChatGPT 网页会话',created_at:null,updated_at:null,active_leaf:parent,messages,missing,warnings,source_kind:'chatgpt-web-visible',completeness:'unknown',...(raw.project!==undefined?{project:raw.project}:{}),...scanMeta,...(scan_status?{scan_status}:{})});
 }
 export function parseInput(buf,name){
   if(buf.length>MAX)throw Error('文件超过 128 MB');
@@ -227,7 +230,7 @@ export function archive(rows,getAsset){
   for(const row of rows){const {messages,...c}=JSON.parse(row.data);conv.push({...c,account:row.account,package_key:row.id});for(const m of messages)msgs.push({...m,conversation_id:row.id})}
   const records={'records/conversations.jsonl':conv.map(x=>JSON.stringify(x)).join('\n'),'records/messages.jsonl':msgs.map(x=>JSON.stringify(x)).join('\n')};
   for(const b of msgs.flatMap(m=>m.blocks.filter(b=>b.type==='asset'))){const path='assets/'+b.sha256;if(!records[path]){const raw=getAsset?.(b.sha256),bytes=raw&&Buffer.from(raw);if(!bytes||sha(bytes)!==b.sha256)throw Error('本地资产缺失或损坏');records[path]=bytes}}
-  const manifest={format_version:'1.0',profile:'contextbridge-gpt-preview',package_id:randomUUID(),created_at:new Date().toISOString(),producer:'ContextBridge 0.5.0',capabilities:['chatgpt-visible-text','message-tree','web-visible-snapshot','assets','links'],counts:{conversations:conv.length,messages:msgs.length},completeness:'web snapshots may be incomplete; asset availability is per-message',redaction_profile:'visible user/assistant messages only',files:Object.entries(records).map(([path,s])=>({path,bytes:Buffer.byteLength(s),sha256:sha(s)}))};
+  const manifest={format_version:'1.0',profile:'contextbridge-gpt-preview',package_id:randomUUID(),created_at:new Date().toISOString(),producer:'ContextBridge 0.6.0',capabilities:['chatgpt-visible-text','message-tree','web-visible-snapshot','assets','links'],counts:{conversations:conv.length,messages:msgs.length},completeness:'web snapshots may be incomplete; asset availability is per-message',redaction_profile:'visible user/assistant messages only',files:Object.entries(records).map(([path,s])=>({path,bytes:Buffer.byteLength(s),sha256:sha(s)}))};
   return zip({'manifest.json':JSON.stringify(manifest,null,2),...records});
 }
 export function handoff(c,leaf,goal,budget){

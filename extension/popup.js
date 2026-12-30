@@ -1,17 +1,20 @@
 import {captureVisibleConversation} from './capture.js';
 import {makeBundle,encodeBase64} from './bundle.js';
-import {discoverConversations,createJob} from './batch-model.js';
+import {createJob} from './batch-model.js';
+import {scanDirectory} from './directory.js';
 import {saveJob} from './batch-store.js';
 const $=id=>document.getElementById(id);
-let result=null,activeScan=null;
+let result=null,activeScan=null,activeDirectory=null;
+function busy(b){for(const id of ['capture','scan','batch','directory'])$(id).disabled=b}
 function status(s,error=false){$('status').textContent=s;$('status').className=error?'error':''}
 chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
+  if(message?.type==='contextbridge-directory-progress'&&activeDirectory&&message.id===activeDirectory.id&&sender.tab?.id===activeDirectory.tabId){$('progressText').textContent='已发现 '+message.count+' 个会话 · '+message.steps+' 步';sendResponse({ok:true,cancel:activeDirectory.cancel});return}
   if(message?.type!=='contextbridge-scan-progress'||!activeScan||message.id!==activeScan.id||sender.tab?.id!==activeScan.tabId)return;
   $('progress').value=message.percent;$('progressText').textContent='已读取 '+message.messages+' 条 · 第 '+message.steps+' 次采集 · 滚动位置 '+message.percent+'%';
   sendResponse({ok:true,cancel:activeScan.cancel});
 });
 async function collect(scan=false){
-  $('capture').disabled=$('scan').disabled=true;$('preview').hidden=true;result=null;status(scan?'正在定位会话顶部，请保持此弹窗打开…':'正在读取当前页面…');
+  busy(true);$('preview').hidden=true;result=null;status(scan?'正在定位会话顶部，请保持此弹窗打开…':'正在读取当前页面…');
   try{
     const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
     const u=new URL(tab?.url||'about:blank');
@@ -26,21 +29,28 @@ async function collect(scan=false){
     result=data;$('title').textContent=data.title;$('messages').textContent=data.messages.length;renderAssets();
     $('warnings').textContent=data.warnings.join('\n');$('excerpt').textContent=data.messages.slice(-3).map(m=>(m.role==='user'?'你':'GPT')+'：'+m.text.slice(0,400)).join('\n\n');$('preview').hidden=false;
     status(scan?(data.scan?.status==='reached_end'?'已扫描至首尾，请核对数量后保存。':'已取得部分扫描结果，请检查缺失提示后保存。'):'读取成功。长会话建议使用自动扫描。');
-  }catch(e){status(e.message||'读取失败。',true)}finally{$('capture').disabled=$('scan').disabled=false;$('scanProgress').hidden=true;activeScan=null}
+  }catch(e){status(e.message||'读取失败。',true)}finally{busy(false);$('scanProgress').hidden=true;activeScan=null}
 }
 $('capture').onclick=()=>collect(false);
 $('scan').onclick=()=>collect(true);
-$('batch').onclick=async()=>{
-  $('batch').disabled=true;
-  try{const [tab]=await chrome.tabs.query({active:true,currentWindow:true});let candidates=[];
+async function discover(scroll){
+  busy(true);
+  try{
+    const [tab]=await chrome.tabs.query({active:true,currentWindow:true});let job=null;
     if(tab?.url&&/^https:\/\/(chatgpt\.com|chat\.openai\.com)\//.test(tab.url)){
-      const [injection]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:discoverConversations});candidates=injection?.result||[];
+      activeDirectory={id:crypto.randomUUID(),tabId:tab.id,cancel:false};
+      $('scanProgress').hidden=!scroll;$('progress').value=0;$('progressText').textContent='正在检查侧栏…';$('cancelScan').disabled=false;
+      status(scroll?'正在扫描侧栏，请保持弹窗打开。':'正在读取已加载目录。');
+      const [injection]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:scanDirectory,args:[{scroll,id:scroll?activeDirectory.id:''}]});
+      const data=injection?.result;if(!data||data.discovery?.reason==='navigated')throw Error('目录采集未完成或页面已切换');
+      job=createJob(data.candidates||[]);job.discovery=data.discovery;await saveJob(job);
     }
-    const job=candidates.length?createJob(candidates):null;if(job)await saveJob(job);
     await chrome.tabs.create({url:chrome.runtime.getURL('batch.html')+(job?'?job='+encodeURIComponent(job.id):'')});
-  }catch(e){status(e.message,true)}finally{$('batch').disabled=false}
-};
-$('cancelScan').onclick=()=>{if(activeScan){activeScan.cancel=true;$('cancelScan').disabled=true;status('正在停止扫描并恢复原滚动位置…')}};
+  }catch(e){status(e.message,true)}finally{activeDirectory=null;$('scanProgress').hidden=true;busy(false)}
+}
+$('batch').onclick=()=>discover(false);
+$('directory').onclick=()=>discover(true);
+$('cancelScan').onclick=()=>{if(activeDirectory){activeDirectory.cancel=true;$('cancelScan').disabled=true;return}if(activeScan){activeScan.cancel=true;$('cancelScan').disabled=true;status('正在停止扫描并恢复原滚动位置…')}};
 function renderAssets(){
   const all=result.messages.flatMap((m,mi)=>m.attachments.map((a,ai)=>({a,mi,ai})));
   const stored=all.filter(x=>x.a.data).length;$('attachments').textContent=stored+'/'+all.length;
